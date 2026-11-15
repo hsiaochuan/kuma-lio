@@ -168,11 +168,13 @@ int main(int argc, char **argv) {
         }
         queue.Push(BagItem());  // kEnd
     });
+    double wait_time_ms = 50 * 1000;
     for (BagItem item = queue.Pop(); item.kind != BagItem::kEnd; item = queue.Pop()) {
         switch (item.kind) {
             case BagItem::kLidar:
                 mapping->PushScan(item.scan);
                 mapping->Run();
+                usleep(wait_time_ms);
                 break;
             case BagItem::kImu:
                 mapping->IMUCallBack(item.imu);
