@@ -168,7 +168,7 @@ int main(int argc, char **argv) {
         }
         queue.Push(BagItem());  // kEnd
     });
-    double wait_time_ms = 50 * 1000;
+    std::uint32_t wait_time_ms = 50 * 1000;
     for (BagItem item = queue.Pop(); item.kind != BagItem::kEnd; item = queue.Pop()) {
         switch (item.kind) {
             case BagItem::kLidar:
