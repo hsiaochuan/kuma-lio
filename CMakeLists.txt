@@ -109,9 +109,9 @@ target_link_libraries(run_mapping_offline
         ${PROJECT_NAME}
         )
 
-# RESPLE spline LIO on an ikd-tree local map: its own sources, nothing of the library above
-add_executable(run_resple
-        app/run_resple.cc
+# RESPLE spline LIO on an ikd-tree local map: its own sources, nothing of the library above.
+# run_resple reads a rosbag, run_resple_online subscribes to the topics.
+set(RESPLE_SOURCES
         src/resple_mapping.cc
         src/resple_lio.cpp
         src/spline_state.cpp
@@ -121,16 +121,19 @@ add_executable(run_resple
         src/stamp_pose.cpp
         src/timer.cpp
         )
-# common_lib.h includes the RTKLIB headers
-target_link_libraries(run_resple
-        rtklib
-        ${catkin_LIBRARIES}
-        ${PCL_LIBRARIES}
-        ${OpenMP_CXX_LIBRARIES}
-        glog
-        yaml-cpp
-        gflags
-        )
+foreach(resple_app run_resple run_resple_online)
+    add_executable(${resple_app} app/${resple_app}.cc ${RESPLE_SOURCES})
+    # common_lib.h includes the RTKLIB headers
+    target_link_libraries(${resple_app}
+            rtklib
+            ${catkin_LIBRARIES}
+            ${PCL_LIBRARIES}
+            ${OpenMP_CXX_LIBRARIES}
+            glog
+            yaml-cpp
+            gflags
+            )
+endforeach()
 
 # pose graph optimization: its own library and executable, nothing here depends on the odometry;
 # the odometry library links it for the coupled loop closure (src/loop_closure.cpp)
