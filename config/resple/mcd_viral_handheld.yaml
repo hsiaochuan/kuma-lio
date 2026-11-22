@@ -23,8 +23,7 @@ resple:
   nn_thresh: 0.5
   coeff_cov: 2.0
   plane_thresh: 0.1  # max |point-to-plane| of the 5 neighbours when fitting [m]
-  imu_acc_outlier: 10.0
-  imu_gyro_outlier: 5.0
+  imu_acc_chi2: 11.345  # accelerometer chi-square gate, 3 dof (11.345 = 99%)
   q_std_pos_old: 0.0447214  # sqrt(2) x RESPLE: it adds Q twice per knot (propRCP at the knot and again before the update)
   q_std_ort_old: 0.0447214
   q_std_pos_new: 0.141421

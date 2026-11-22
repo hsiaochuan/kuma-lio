@@ -66,8 +66,7 @@ class RespleParam {
     double w_pt;               // per-point measurement variance
     double ppl_thr;            // point-to-plane residual gate [m]
     double coeff_cov;          // lid_cov < w_pt * coeff_cov gate
-    double imu_acc_outlier;    // |acc - predicted| gate per axis [m/s^2]
-    double imu_gyro_outlier;   // |gyro - predicted| gate per axis [rad/s]
+    double imu_acc_chi2;       // gate on the accelerometer's Mahalanobis distance^2 (3 dof: 11.345 = 99%, 7.815 = 95%)
     double q_std_pos_old;
     double q_std_ort_old;
     double q_std_pos_new;
@@ -120,8 +119,7 @@ class RespleParam {
             w_pt = RespleKey<double>(r, "w_pt");
             ppl_thr = RespleKey<double>(r, "nn_thresh");
             coeff_cov = RespleKey<double>(r, "coeff_cov");
-            imu_acc_outlier = RespleKey<double>(r, "imu_acc_outlier");
-            imu_gyro_outlier = RespleKey<double>(r, "imu_gyro_outlier");
+            imu_acc_chi2 = RespleKey<double>(r, "imu_acc_chi2");
             q_std_pos_old = RespleKey<double>(r, "q_std_pos_old");
             q_std_ort_old = RespleKey<double>(r, "q_std_ort_old");
             q_std_pos_new = RespleKey<double>(r, "q_std_pos_new");

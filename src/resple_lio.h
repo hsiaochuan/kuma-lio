@@ -55,15 +55,14 @@ struct ImuData {
     Eigen::Matrix<double, 6, XSIZE> H;
     Eigen::Matrix<double, 6, 1> imu_itp;
     Eigen::Matrix<double, 6, 1> z;
-    // per-axis outlier gating, decided in prepIMU
-    std::array<bool, 3> if_acc_valid = {false, false, false};
-    std::array<bool, 3> if_gyro_valid = {false, false, false};
+    // chi-square gating of the accelerometer triplet, decided in prepIMU
+    bool if_acc_valid = true;
     ImuData() {}
     ImuData(const int64_t s, const Eigen::Vector3d& w, const Eigen::Vector3d& a) : time_ns(s), gyro(w), accel(a) {}
 
     ImuData(const ImuData& other)
         : time_ns(other.time_ns), gyro(other.gyro), accel(other.accel), H(other.H), imu_itp(other.imu_itp),
-          z(other.z), if_acc_valid(other.if_acc_valid), if_gyro_valid(other.if_gyro_valid) {}
+          z(other.z), if_acc_valid(other.if_acc_valid) {}
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 };
 class RESPLE_LIO {

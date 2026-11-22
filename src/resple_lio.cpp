@@ -267,15 +267,12 @@ void RESPLE_LIO::prepIMU(ImuData& imu_data) {
     Eigen::Matrix<double, 3, 4> drot;
     kuma_lio::dRotInv(a_w, q_itp, drot);
     Eigen::Matrix<double, 6, XSIZE> Hi = Eigen::Matrix<double, 6, XSIZE>::Zero();
-    // map knot Jacobians into the recursive-window columns; measurements in an
-    // older segment touch a knot outside the window, whose column is dropped
-    const int recur_st_id = spl.num_knot - 4;
+    CHECK_EQ(static_cast<int>(J_line_acc.start_idx), spl.num_knot - 4) << "IMU sample outside the newest knot segment";
+    CHECK_EQ(static_cast<int>(J_gyro.start_idx), spl.num_knot - 4);
     for (int i = 0; i < 4; i++) {
-        int j = static_cast<int>(J_line_acc.start_idx) + i - recur_st_id;
-        if (j < 0) continue;
-        Hi.block(0, j * 6, 3, 3) = RT * J_line_acc.d_val_d_knot[i];
-        Hi.block(0, j * 6 + 3, 3, 3) = drot * J_ortdel.d_val_d_knot[i];
-        Hi.block(3, j * 6 + 3, 3, 3) = J_gyro.d_val_d_knot[i];
+        Hi.block(0, i * 6, 3, 3) = RT * J_line_acc.d_val_d_knot[i];
+        Hi.block(0, i * 6 + 3, 3, 3) = drot * J_ortdel.d_val_d_knot[i];
+        Hi.block(3, i * 6 + 3, 3, 3) = J_gyro.d_val_d_knot[i];
     }
     Hi.block(0, BA_OFFSET, 3, 3) = Eigen::Matrix3d::Identity();
     Hi.block(3, BG_OFFSET, 3, 3) = Eigen::Matrix3d::Identity();
@@ -290,17 +287,17 @@ void RESPLE_LIO::prepIMU(ImuData& imu_data) {
     imu_data.imu_itp.tail<3>() = rot_vel + bg;
     imu_data.z = imu - imu_data.imu_itp;
 
-    for (int i = 0; i < 3; i++) {
-        imu_data.if_acc_valid[i] = std::abs(imu_data.accel(i) - imu_data.imu_itp(i)) <= param->imu_acc_outlier;
-        if (!imu_data.if_acc_valid[i]) {
-            imu_data.H.row(i).setZero();
-            imu_data.z(i) = 0;
-        }
-        imu_data.if_gyro_valid[i] = std::abs(imu_data.gyro(i) - imu_data.imu_itp(i + 3)) <= param->imu_gyro_outlier;
-        if (!imu_data.if_gyro_valid[i]) {
-            imu_data.H.row(i + 3).setZero();
-            imu_data.z(i + 3) = 0;
-        }
+    // chi-square test of the accelerometer triplet: d^2 = z^T (H P H^T + R)^-1 z against imu_acc_chi2 (3 dof); P is
+    // the prior covariance here (it only changes when the iteration ends). An outlier is dropped as a whole triplet.
+    const Eigen::Matrix<double, 3, XSIZE> Ha = imu_data.H.topRows<3>();
+    Eigen::Matrix3d S = Ha * P * Ha.transpose();
+    S.diagonal() += param->cov_acc;
+    const Eigen::Vector3d za = imu_data.z.head<3>();
+    const double d2 = za.dot(S.ldlt().solve(za));
+    imu_data.if_acc_valid = d2 <= param->imu_acc_chi2;
+    if (!imu_data.if_acc_valid) {
+        imu_data.H.topRows<3>().setZero();
+        imu_data.z.head<3>().setZero();
     }
 }
 
