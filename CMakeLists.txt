@@ -135,6 +135,27 @@ foreach(resple_app run_resple run_resple_online)
             )
 endforeach()
 
+# The recursive GP LIO (doc gp_recursive_estimator.pdf) on the same ikd-tree local map: its own sources.
+add_executable(run_gp
+        app/run_gp.cc
+        src/gp_mapping.cc
+        src/gp_lio.cpp
+        src/pointcloud_preprocess.cc
+        src/ikd-Tree/ikd_Tree.cpp
+        src/pose3.cpp
+        src/stamp_pose.cpp
+        src/timer.cpp
+        )
+target_link_libraries(run_gp
+        rtklib
+        ${catkin_LIBRARIES}
+        ${PCL_LIBRARIES}
+        ${OpenMP_CXX_LIBRARIES}
+        glog
+        yaml-cpp
+        gflags
+        )
+
 # pose graph optimization: its own library and executable, nothing here depends on the odometry;
 # the odometry library links it for the coupled loop closure (src/loop_closure.cpp)
 add_library(faster_pgo STATIC
