@@ -20,8 +20,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-// run_gp: the recursive Gaussian-process LIO (src/gp_lio.*, doc gp_recursive_estimator.pdf, Scheme C) on an ikd-tree
-// local map, offline from a rosbag.  Pure LIO: no local BA, no loop closure, no camera, no GNSS.
+// run_gp: the recursive Gaussian-process LIO (src/gp_lio.*, doc gp_recursive_estimator.pdf, Scheme C) on the voxel
+// map of a LiDAR-only local BA, offline from a rosbag.  No loop closure, no camera, no GNSS.
 // Config: config/gp/*.yaml.
 
 #include <gflags/gflags.h>

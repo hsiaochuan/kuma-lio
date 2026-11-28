@@ -244,7 +244,11 @@ void GpMapping::Run() {
         Pose3 world_from_lidar(q0_, Vec3::Zero());
         world_from_lidar = world_from_lidar * param->extrin_il_;
         pcl::transformPointCloud(*init_points, *init_points_world, world_from_lidar.Mat4d(), true);
-        gp_lio_->kd_tree->Build(init_points_world->points);
+        std::vector<Vec3> init_ps;
+        init_ps.reserve(init_points_world->size());
+        for (const Point& pt : init_points_world->points) init_ps.push_back(pt.getVector3fMap().cast<double>());
+        const LbaParam& lp = param->lba;
+        gp_lio_->lba->InitMap(init_ps, lp.range_err * lp.range_err + lp.pose_var);
         gp_lio_->InitState(q0_, t0_ns, bg0);
         if_localmap_initialized = true;
         LOG(INFO) << "localmap initialized with " << init_points_world->size() << " points, first node at "

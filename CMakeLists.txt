@@ -135,13 +135,13 @@ foreach(resple_app run_resple run_resple_online)
             )
 endforeach()
 
-# The recursive GP LIO (doc gp_recursive_estimator.pdf) on the same ikd-tree local map: its own sources.
+# The recursive GP LIO (doc gp_recursive_estimator.pdf) on the voxel map of a LiDAR-only local BA: its own sources.
 add_executable(run_gp
         app/run_gp.cc
         src/gp_mapping.cc
         src/gp_lio.cpp
+        src/local_ba.cpp
         src/pointcloud_preprocess.cc
-        src/ikd-Tree/ikd_Tree.cpp
         src/pose3.cpp
         src/stamp_pose.cpp
         src/timer.cpp

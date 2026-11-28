@@ -26,6 +26,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include "common_lib.h"
+#include "local_ba.h"
 #include "pointcloud_preprocess.h"
 #include "pose3.h"
 
@@ -40,8 +41,8 @@ T GpKey(const YAML::Node& node, const char* key) {
 }
 inline Vec3 GpVec3(const YAML::Node& node, const char* key) { return VecFromArray(GpKey<std::vector<double>>(node, key)); }
 
-// The config of run_gp (config/gp/*.yaml): the sensors, the GP filter (`gp:`) and its ikd-tree local map.
-// The sensor keys and the map keys are the ones of config/resple/*.yaml.
+// The config of run_gp (config/gp/*.yaml): the sensors, the GP filter (`gp:`) and the voxel map of its LiDAR-only
+// local BA (`lba:`). The sensor keys are the ones of config/resple/*.yaml.
 class GpParam {
    public:
     std::string lidar_topic_;
@@ -81,11 +82,11 @@ class GpParam {
     Vec3 cov_acc;
     Vec3 cov_gyro;
 
-    // the ikd-tree local map
-    double plane_thresh;      // max |point-to-plane| of the 5 neighbours when fitting a plane [m]
-    double ds_lm_voxel;       // ikd-tree downsample leaf [m]
-    double cube_len;          // local map cube edge length [m]
-    double nn_search_radius;  // Nearest_Search max distance [m]
+    // the local map: the adaptive voxel map of a LiDAR-only sliding-window BA (src/local_ba.h), one frame per
+    // lba.frame_dt; after every BA the newest frame's pose is an observation of the end node (one Kalman update)
+    LbaParam lba;
+    double fb_std_pos;  // [m] sigma of the BA position observation
+    double fb_std_ort;  // [rad] sigma of the BA attitude observation
 
     PreprocessParam Preprocess() const {
         PreprocessParam p;
@@ -135,10 +136,26 @@ class GpParam {
             cov_ba = GpVec3(g, "cov_ba");
             cov_acc = GpVec3(g, "cov_acc");
             cov_gyro = GpVec3(g, "cov_gyro");
-            plane_thresh = GpKey<double>(g, "plane_thresh");
-            ds_lm_voxel = GpKey<double>(g, "ds_lm_voxel");
-            cube_len = GpKey<double>(g, "cube_len");
-            nn_search_radius = GpKey<double>(g, "nn_search_radius");
+
+            const YAML::Node b = yaml["lba"];
+            lba.win_size = GpKey<int>(b, "win_size");
+            lba.frame_dt = GpKey<double>(b, "frame_dt");
+            lba.voxel_size = GpKey<double>(b, "voxel_size");
+            lba.plane_eigen_ratio = GpKey<double>(b, "plane_eigen_ratio");
+            lba.min_plane_size = GpKey<double>(b, "min_plane_size");
+            lba.clutter_points = GpKey<int>(b, "clutter_points");
+            lba.min_points = GpKey<int>(b, "min_points");
+            lba.max_fix_points = GpKey<int>(b, "max_fix_points");
+            lba.max_iter = GpKey<int>(b, "max_iter");
+            lba.sigma_num = GpKey<double>(b, "sigma_num");
+            lba.pose_var = GpKey<double>(b, "pose_var");
+            lba.range_err = GpKey<double>(b, "range_err");
+            lba.angle_err = GpKey<double>(b, "angle_err");
+            lba.map_range = GpKey<double>(b, "map_range");
+            lba.imu_coef = 0.0;  // LiDAR only
+            lba.num_threads = num_threads;
+            fb_std_pos = GpKey<double>(b, "fb_std_pos");
+            fb_std_ort = GpKey<double>(b, "fb_std_ort");
         } catch (const YAML::Exception& e) {
             throw std::runtime_error(config_fname + ": " + e.what());
         }

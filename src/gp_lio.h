@@ -23,7 +23,9 @@
 // The recursive Gaussian-process LiDAR-inertial estimator of doc gp_recursive_estimator.pdf, Scheme C (Section 8):
 // the state is the pair of GP nodes bracketing the current window, attitude written as rotation increments from a
 // frozen anchor, so the whole state is Euclidean and an additive IEKF updates it; the anchor's uncertainty is dropped
-// at every shift (as RESPLE).
+// at every shift (as RESPLE). The map is the adaptive voxel map of a LiDAR-only sliding-window BA (src/local_ba.h):
+// every lba.frame_dt the registered points become a BA frame at the end node, and after each BA the newest frame's
+// position and attitude enter one Kalman update as an observation of the end node.
 //   priors: position WNOJ (quintic Hermite bridge), attitude local WNOA (cubic Hermite bridge), biases random walk.
 //   window k = [t_{k-1}, t_k): every LiDAR point and IMU sample in it is a function of the two nodes through the GP
 //   interpolation; after the update node k-1 is dropped (its attitude becomes the anchor) and node k+1 is predicted.
@@ -36,7 +38,7 @@
 #include "common_lib.h"
 #include "eigen_type.h"
 #include "gp_param.h"
-#include "ikd-Tree/ikd_Tree.h"
+#include "local_ba.h"
 #include "timer.h"
 
 namespace kuma_lio {
@@ -94,7 +96,8 @@ struct GpPointData {
     Vec3 ppl_normal;
     double ppl_d;
     double z;  // residual h(x)
-    PointVector near_points;  // the map neighbours of the last match, reused when the scan goes into the map
+    Mat3 body_cov;   // covariance of point_body (range and beam direction errors)
+    Mat3 world_cov;  // of point_world, with the attitude it was registered with
     gp::Row42 H;
     bool if_valid = false;  // matched to a map plane
     bool if_used = false;   // and passed the innovation gate
@@ -115,7 +118,6 @@ class GP_LIO {
    public:
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
     static constexpr double GRAVITY_NORM = 9.81;
-    static constexpr int MATCH_POINT = 5;
     static constexpr int kMinParallelPoints = 128;
 
     void Init();
@@ -140,14 +142,13 @@ class GP_LIO {
     std::shared_ptr<GpParam> param;
     Vec3 gravity = Vec3(0, 0, GRAVITY_NORM);  // a_world + gravity is the specific force in the world frame
 
-    // The ikd-tree local map, as RESPLE's: the registered points go in every 0.1 s, the map cube slides.
-    std::shared_ptr<KD_TREE<Point>> kd_tree;
+    // the local map: LiDAR-only BA over lba.frame_dt frames; Match() queries its planes
+    std::unique_ptr<LocalBA> lba;
     Eigen::aligned_deque<GpPointData> pt_meas;
     Eigen::aligned_deque<GpImuData> imu_meas;
 
    private:
     friend struct GpLioTest;  // the finite-difference Jacobian check
-    static bool EstiPlane(Vec4& pca_result, const PointVector& point, double threshold);
     int Match();
     void IterativeUpdate();
     // builds N = H^T W H and b = H^T W r at the current estimate; returns the number of LiDAR rows used
@@ -156,8 +157,6 @@ class GP_LIO {
     void PrepIMU(GpImuData& imu, const gp::Mat42& P_prior) const;
     // the prediction of the next node from the current one: mean, F and G Q G^T
     void PredictNode(const gp::Vec21& xk, gp::Vec21& xn, gp::Mat21& F, gp::Mat21& GQGt) const;
-    void MapIncremental();
-    void LaserMapFovSegment();
 
     Eigen::Quaterniond anchor_ = Eigen::Quaterniond::Identity();  // R_bar
     gp::Vec42 x = gp::Vec42::Zero();
@@ -166,12 +165,12 @@ class GP_LIO {
     double dt_s = 0.0;
     int64_t num_window_ = 0;
 
-    // The map takes the window's points registered with the updated window, every 0.1 s.
-    void InsertPoints();
-
-    BoxPointType localmap_box;
-    bool localmap_box_initialized = false;
-    PointCloud accum_points;                        // world frame, since the last map update
-    std::vector<PointVector> accum_nearest_points;  // their neighbours from the last match
+    // The window's registered points accumulate; once they span lba.frame_dt they go into the BA as one frame at
+    // the end node (body frame there), and when the BA ran its newest pose is an observation of the end node
+    // (AlignToBA: position + attitude, one Kalman update).
+    void UpdateLocalBA();
+    void AlignToBA(const LbaState& ba);
+    std::vector<LbaPoint> lba_points_;  // world frame, since the last cut
+    int64_t lba_last_cut_ns_ = -1;
 };
 }  // namespace kuma_lio

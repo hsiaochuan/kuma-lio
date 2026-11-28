@@ -39,7 +39,7 @@
 
 namespace kuma_lio {
 
-// run_gp: the recursive GP LIO (gp_lio.h) on its ikd-tree local map, nothing else (no BA, no PGO, no camera, no GNSS).
+// run_gp: the recursive GP LIO (gp_lio.h) on the voxel map of a LiDAR-only local BA, nothing else (no PGO, no camera, no GNSS).
 class GpMapping {
    public:
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW;

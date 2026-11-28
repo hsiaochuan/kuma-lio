@@ -22,7 +22,6 @@ gp:
   ds_scan_voxel: 0.2
   w_pt: 0.02
   max_residual: 0.5    # a matched point is used when |point-to-plane| < this or the prior pins it (H P H^T < w_pt) [m]
-  plane_thresh: 0.1  # max |point-to-plane| of the 5 neighbours when fitting [m]
   imu_acc_chi2: 11.345  # accelerometer chi-square gate, 3 dof (11.345 = 99%)
   # motion priors (the only motion hyperparameters): PSDs of jerk and angular acceleration, bias random walks
   qc_pos: 10000.0  # [m^2/s^5]
@@ -40,7 +39,23 @@ gp:
   # per-sample IMU noise variances (RESPLE's)
   cov_acc: [1.0, 1.0, 1.0]
   cov_gyro: [0.1, 0.1, 0.1]
-  # ikd-tree local map
-  ds_lm_voxel: 0.5             # ikd-tree downsample leaf [m]
-  cube_len: 2000.0         # local map cube edge length [m]
-  nn_search_radius: 2.236  # Nearest_Search max distance [m]
+# the local map: adaptive voxel map of a LiDAR-only sliding-window BA (src/local_ba.h), values of the old
+# config/resple voxel-map build. One frame per frame_dt; after every BA its newest pose is a position + attitude
+# observation of the end node (one Kalman update)
+lba:
+  win_size: 10
+  frame_dt: 0.1        # [s] a BA frame (and a BA run) once the front end has accumulated this much
+  voxel_size: 1.0
+  plane_eigen_ratio: 0.1
+  min_plane_size: 0.1
+  clutter_points: 30
+  min_points: 5
+  max_fix_points: 20
+  max_iter: 3
+  sigma_num: 3
+  pose_var: 1.0e-4
+  range_err: 0.02
+  angle_err: 0.05
+  map_range: 200.0
+  fb_std_pos: 0.01     # [m] BA position observation
+  fb_std_ort: 0.002    # [rad] BA attitude observation

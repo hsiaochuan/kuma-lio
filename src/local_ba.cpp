@@ -204,7 +204,8 @@ bool LocalBA::AddFrame(int64_t time_ns, const LbaState& odom, std::vector<LbaPoi
     frame.id = frames_.empty() ? 0 : frames_.back().id + 1;
     frame.time_ns = time_ns;
     frame.x = odom;
-    if (!frames_.empty()) {
+    // imu_coef <= 0: LiDAR-only BA (run_gp), no preintegration
+    if (!frames_.empty() && param_.imu_coef > 0) {
         const Frame& prev = frames_.back();
         // midpoint integration
         frame.imu = std::make_shared<ImuPreint>(prev.x.bg, prev.x.ba, noise_meas_, noise_walk_);
@@ -703,7 +704,7 @@ double LocalBA::Evaluate(const StateVec& xs, Eigen::MatrixXd* hess, Eigen::Vecto
     }
     ImuPreint::Mat30 jtj;
     ImuPreint::Vec30 gg;
-    for (int i = 0; i + 1 < W; ++i) {
+    for (int i = 0; i + 1 < W && param_.imu_coef > 0; ++i) {
         residual += frames_[i + 1].imu->Evaluate(xs[i], xs[i + 1], g_, hess ? &jtj : nullptr, hess ? &gg : nullptr);
         if (hess) {
             hess->block<2 * kDim, 2 * kDim>(kDim * i, kDim * i) += jtj;
@@ -740,6 +741,16 @@ void LocalBA::Optimize() {
             Hess.leftCols(kDim).setZero();
             Hess.block<kDim, kDim>(0, 0).setIdentity();
             JacT.head(kDim).setZero();
+            if (param_.imu_coef <= 0) {
+                // LiDAR only: v, bg and ba are unobserved, hold them
+                for (int j = 1; j < W; ++j) {
+                    const int o = kDim * j + 6;
+                    Hess.middleRows(o, kDim - 6).setZero();
+                    Hess.middleCols(o, kDim - 6).setZero();
+                    Hess.block<kDim - 6, kDim - 6>(o, o).setIdentity();
+                    JacT.segment<kDim - 6>(o).setZero();
+                }
+            }
         }
         D.diagonal() = Hess.diagonal();
         dxi = (Hess + u * D).ldlt().solve(-JacT);

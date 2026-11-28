@@ -138,8 +138,9 @@ using namespace gp;
 
 void GP_LIO::Init() {
     dt_s = NS_TO_S(static_cast<double>(param->dt_ns));
-    kd_tree = std::make_shared<KD_TREE<Point>>();
-    kd_tree->set_downsample_param(param->ds_lm_voxel);
+    lba = std::make_unique<LocalBA>(param->lba);
+    LOG(INFO) << "voxel map + LiDAR-only local BA: voxel " << param->lba.voxel_size << " window "
+              << param->lba.win_size << " frame " << param->lba.frame_dt << " s";
 }
 
 void GP_LIO::PredictNode(const Vec21& xk, Vec21& xn, Mat21& F, Mat21& GQGt) const {
@@ -206,6 +207,7 @@ void GP_LIO::InitState(const Eigen::Quaterniond& R0, int64_t t0_ns, const Vec3& 
     t_prev_ns = t0_ns;
     t_cur_ns = t0_ns + param->dt_ns;
     num_window_ = 0;
+    lba_last_cut_ns_ = t0_ns;
 }
 
 void GP_LIO::Shift() {
@@ -312,6 +314,7 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
         d.point_body = points_body->at(i).getVector3fMap().cast<double>();
         d.time_ns = points_body->at(i).GetTimeNs();
         d.coeff = MakeCoeff(d.time_ns);
+        d.body_cov = BodyPointCov(d.point_body, param->lba.range_err, param->lba.angle_err);
     }
 
     IterativeUpdate();
@@ -323,12 +326,12 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
         Interp it;
         Interpolate(pt.coeff, it, false);
         pt.point_world = it.R * pt.point_body + it.p;
+        pt.world_cov = it.R * pt.body_cov * it.R.transpose();
     }
     const double t_update = timer.ElapsedMiniSeconds(true);
-    InsertPoints();
+    UpdateLocalBA();
     const double t_map = timer.ElapsedMiniSeconds(true);
-    VLOG(1) << "time [ms]: update " << t_update << " map " << t_map << " points " << pt_meas.size() << " map size "
-            << kd_tree->validnum();
+    VLOG(1) << "time [ms]: update " << t_update << " lba " << t_map << " points " << pt_meas.size();
     if (num_window_ % 1000 == 0) {
         LOG(INFO) << "Node at " << NS_TO_S(t_cur_ns) << " s: v " << x.segment<3>(NX + kV).transpose() << " bg "
                   << x.segment<3>(NX + kBg).transpose() << " ba " << x.segment<3>(NX + kBa).transpose() << " (std "
@@ -336,52 +339,67 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
     }
 }
 
-void GP_LIO::InsertPoints() {
-    // the window's points with the updated window; a delayed insertion (with node k after the next window) was tried
-    // and lost on ntu_night_13
-    accum_points.reserve(accum_points.size() + pt_meas.size());
-    accum_nearest_points.reserve(accum_nearest_points.size() + pt_meas.size());
-    for (const GpPointData& pt : pt_meas) {
-        Point point{};
-        point.getVector3fMap() = pt.point_world.cast<float>();
-        point.SetTimeNs(pt.time_ns);
-        accum_points.push_back(point);
-        accum_nearest_points.push_back(pt.near_points);
+void GP_LIO::UpdateLocalBA() {
+    for (const GpPointData& pt : pt_meas) lba_points_.push_back(LbaPoint{pt.point_world, pt.world_cov});
+    if (t_cur_ns - lba_last_cut_ns_ < S_TO_NS(param->lba.frame_dt)) return;
+    lba_last_cut_ns_ = t_cur_ns;
+
+    // the frame is the end node: its points into the body frame there
+    const Eigen::Isometry3d pose = NodePose(1);
+    LbaState odom;
+    odom.R = pose.linear();
+    odom.p = pose.translation();
+    odom.v = x.segment<3>(NX + kV);
+    odom.bg = x.segment<3>(NX + kBg);
+    odom.ba = x.segment<3>(NX + kBa);
+    const Mat3 Rt = odom.R.transpose();
+    std::vector<LbaPoint> points(lba_points_.size());
+    for (size_t i = 0; i < points.size(); ++i) {
+        points[i].p = Rt * (lba_points_[i].p - odom.p);
+        points[i].var = Rt * lba_points_[i].var * odom.R;
     }
-    // the map takes the scans every 0.1 s
-    if (accum_points.size() >= 2 &&
-        accum_points.back().GetTimeNs() - accum_points.front().GetTimeNs() > S_TO_NS(0.1)) {
-        MapIncremental();
-        LaserMapFovSegment();
-        accum_points.clear();
-        accum_nearest_points.clear();
-    }
+    lba_points_.clear();
+    // gravity is not used by a LiDAR-only BA
+    if (lba->AddFrame(t_cur_ns, odom, std::move(points), gravity)) AlignToBA(lba->Newest());
 }
 
-bool GP_LIO::EstiPlane(Vec4& pca_result, const PointVector& point, double threshold) {
-    Eigen::Matrix<double, MATCH_POINT, 3> A;
-    Eigen::Matrix<double, MATCH_POINT, 1> b;
-    b.setConstant(-1.0);
-    for (int j = 0; j < MATCH_POINT; j++) {
-        A(j, 0) = point[j].x;
-        A(j, 1) = point[j].y;
-        A(j, 2) = point[j].z;
-    }
-    const Vec3 normvec = A.colPivHouseholderQr().solve(b);
-    const double n = normvec.norm();
-    pca_result.head<3>() = normvec / n;
-    pca_result(3) = 1.0 / n;
-    for (int j = 0; j < MATCH_POINT; j++) {
-        if (std::fabs(pca_result(0) * point[j].x + pca_result(1) * point[j].y + pca_result(2) * point[j].z +
-                      pca_result(3)) > threshold)
-            return false;
-    }
-    return true;
+void GP_LIO::AlignToBA(const LbaState& ba) {
+    // The BA's newest frame is the end node k: its position and attitude are one 6-row observation of node k,
+    // taken in by one Kalman update of the whole window state (mean and covariance).
+    //   position:  y_p = p_ba - p_k,                     H = Pi^p_k
+    //   attitude:  y_r = Log(R_k^T R_ba),  R_k = anchor Exp(phi0) Exp(phi1); under the right perturbation
+    //              R_k Exp(dr), y_r -> y_r - Jl^-1(y_r) dr with dr = Exp(-phi1) Jr(phi0) dphi0 + Jr(phi1) dphi1
+    //              (doc eq. 27)
+    const Vec3 phi0 = x.segment<3>(kPhi), phi1 = x.segment<3>(NX + kPhi);
+    const Eigen::Isometry3d before = NodePose(1);
+    const Eigen::AngleAxisd aa(before.linear().transpose() * ba.R);
+    const Vec3 y_rot = aa.angle() * aa.axis();
+    Eigen::Matrix<double, 6, 1> y;
+    y << ba.p - before.translation(), y_rot;
+    Eigen::Matrix<double, 6, NY> H = Eigen::Matrix<double, 6, NY>::Zero();
+    H.block<3, 3>(0, NX + kP).setIdentity();
+    const Mat3 Jl_inv = JrInv(-y_rot);
+    H.block<3, 3>(3, kPhi) = Jl_inv * Exp(-phi1) * Jr(phi0);
+    H.block<3, 3>(3, NX + kPhi) = Jl_inv * Jr(phi1);
+    Eigen::Matrix<double, 6, 1> r_var;
+    r_var << Vec3::Constant(param->fb_std_pos * param->fb_std_pos), Vec3::Constant(param->fb_std_ort * param->fb_std_ort);
+
+    const Eigen::Matrix<double, NY, 6> PHt = P * H.transpose();
+    Eigen::Matrix<double, 6, 6> S = H * PHt;
+    S.diagonal() += r_var;
+    const Eigen::Matrix<double, NY, 6> K = PHt * S.inverse();
+    x += K * y;
+    const Mat42 IKH = Mat42::Identity() - K * H;
+    P = IKH * P * IKH.transpose() + K * r_var.asDiagonal() * K.transpose();  // Joseph form
+    P = 0.5 * (P + P.transpose()).eval();
+
+    const Eigen::Isometry3d after = NodePose(1);
+    VLOG(1) << "BA align: innovation " << y.head<3>().norm() << " m " << y_rot.norm() << " rad, left "
+            << (ba.p - after.translation()).norm() << " m, prior std "
+            << std::sqrt(S(0, 0) - r_var(0)) << " m " << std::sqrt(S(3, 3) - r_var(3)) << " rad";
 }
 
 int GP_LIO::Match() {
-    const float nn_radius = static_cast<float>(param->nn_search_radius);
-    const float nn_max_sq = static_cast<float>(param->nn_search_radius * param->nn_search_radius);
     const int num_pt = static_cast<int>(pt_meas.size());
 #pragma omp parallel for num_threads(param->num_threads) schedule(dynamic) if (num_pt > kMinParallelPoints)
     for (int i = 0; i < num_pt; i++) {
@@ -390,20 +408,15 @@ int GP_LIO::Match() {
         Interp it;
         Interpolate(pt.coeff, it, false);
         pt.point_world = it.R * pt.point_body + it.p;
-        Point point_w{};
-        point_w.getVector3fMap() = pt.point_world.cast<float>();
-        std::vector<float> dists;
-        kd_tree->Nearest_Search(point_w, MATCH_POINT, pt.near_points, dists, nn_radius);
-        if (static_cast<int>(pt.near_points.size()) >= MATCH_POINT && dists[MATCH_POINT - 1] < nn_max_sq) {
-            Vec4 abcd = Vec4::Zero();
-            // the residual may grow with the range (attitude error): FAST-LIO's 1 - 0.9 |pd| / sqrt(|p|) > 0.9,
-            // i.e. |pd| < sqrt(|p|) / 9
-            if (EstiPlane(abcd, pt.near_points, param->plane_thresh) &&
-                pt.point_body.norm() > 81.0 * std::pow(abcd.dot(pt.point_world.homogeneous()), 2)) {
-                pt.if_valid = true;
-                pt.ppl_normal = abcd.head<3>();
-                pt.ppl_d = abcd(3);
-            }
+        const Mat3 var_w = it.R * pt.body_cov * it.R.transpose() + param->lba.pose_var * Mat3::Identity();
+        PlaneHit hit;
+        // the residual may grow with the range (attitude error): FAST-LIO's 1 - 0.9 |pd| / sqrt(|p|) > 0.9,
+        // i.e. |pd| < sqrt(|p|) / 9
+        if (lba->Query(LbaPoint{pt.point_world, var_w}, &hit) &&
+            pt.point_body.norm() > 81.0 * hit.signed_dist * hit.signed_dist) {
+            pt.if_valid = true;
+            pt.ppl_normal = hit.normal;
+            pt.ppl_d = hit.d;
         }
     }
     int eff = 0;
@@ -526,87 +539,6 @@ void GP_LIO::IterativeUpdate() {
     VLOG(1) << "Points: " << pt_meas.size() << " matched " << num_eff << " used " << num_used << " Imu: "
             << imu_meas.size() << " (acc gated " << acc_gated << ") iterations " << std::min(iter, kMaxIter)
             << " Time: " << timer.ElapsedMiniSeconds();
-}
-
-void GP_LIO::LaserMapFovSegment() {
-    const Vec3 pos_lidar = x.segment<3>(NX + kP);
-    if (!localmap_box_initialized) {
-        for (int i = 0; i < 3; i++) {
-            localmap_box.vertex_min[i] = pos_lidar(i) - param->cube_len / 2.0;
-            localmap_box.vertex_max[i] = pos_lidar(i) + param->cube_len / 2.0;
-        }
-        localmap_box_initialized = true;
-        return;
-    }
-    const float mov_threshold = 1.5;
-    const float det_range = 100.0;
-    float dist_to_map_edge[3][2];
-    bool need_move = false;
-    for (int i = 0; i < 3; i++) {
-        dist_to_map_edge[i][0] = std::fabs(pos_lidar(i) - localmap_box.vertex_min[i]);
-        dist_to_map_edge[i][1] = std::fabs(pos_lidar(i) - localmap_box.vertex_max[i]);
-        if (dist_to_map_edge[i][0] <= mov_threshold * det_range || dist_to_map_edge[i][1] <= mov_threshold * det_range)
-            need_move = true;
-    }
-    if (!need_move) return;
-    std::vector<BoxPointType> cub_needrm;
-    BoxPointType new_localmap_box = localmap_box, tmp_box;
-    const float mov_dist = std::max((param->cube_len - 2.0 * mov_threshold * det_range) * 0.5 * 0.9,
-                                    double(det_range * (mov_threshold - 1)));
-    for (int i = 0; i < 3; i++) {
-        tmp_box = localmap_box;
-        if (dist_to_map_edge[i][0] <= mov_threshold * det_range) {
-            new_localmap_box.vertex_max[i] -= mov_dist;
-            new_localmap_box.vertex_min[i] -= mov_dist;
-            tmp_box.vertex_min[i] = localmap_box.vertex_max[i] - mov_dist;
-            cub_needrm.emplace_back(tmp_box);
-        } else if (dist_to_map_edge[i][1] <= mov_threshold * det_range) {
-            new_localmap_box.vertex_max[i] += mov_dist;
-            new_localmap_box.vertex_min[i] += mov_dist;
-            tmp_box.vertex_max[i] = localmap_box.vertex_min[i] + mov_dist;
-            cub_needrm.emplace_back(tmp_box);
-        }
-    }
-    localmap_box = new_localmap_box;
-    if (!cub_needrm.empty()) kd_tree->Delete_Point_Boxes(cub_needrm);
-}
-
-void GP_LIO::MapIncremental() {
-    PointVector PointToAdd;
-    PointVector PointNoNeedDownsample;
-    const int n = static_cast<int>(accum_points.points.size());
-    PointToAdd.reserve(n);
-    PointNoNeedDownsample.reserve(n);
-    const double leaf = param->ds_lm_voxel;
-    for (int i = 0; i < n; i++) {
-        const Point& point = accum_points.points[i];
-        if (accum_nearest_points[i].empty()) {
-            PointNoNeedDownsample.emplace_back(point);
-            continue;
-        }
-        const PointVector& points_near = accum_nearest_points[i];
-        Point mid_point;
-        mid_point.x = std::floor(point.x / leaf) * leaf + 0.5 * leaf;
-        mid_point.y = std::floor(point.y / leaf) * leaf + 0.5 * leaf;
-        mid_point.z = std::floor(point.z / leaf) * leaf + 0.5 * leaf;
-        if (std::fabs(points_near[0].x - mid_point.x) > 0.866 * leaf ||
-            std::fabs(points_near[0].y - mid_point.y) > 0.866 * leaf ||
-            std::fabs(points_near[0].z - mid_point.z) > 0.866 * leaf) {
-            PointNoNeedDownsample.emplace_back(point);
-            continue;
-        }
-        bool need_add = true;
-        for (const Point& q : points_near) {
-            if (std::fabs(q.x - mid_point.x) < 0.5 * leaf && std::fabs(q.y - mid_point.y) < 0.5 * leaf &&
-                std::fabs(q.z - mid_point.z) < 0.5 * leaf) {
-                need_add = false;
-                break;
-            }
-        }
-        if (need_add) PointToAdd.emplace_back(point);
-    }
-    kd_tree->Add_Points(PointToAdd, true);
-    kd_tree->Add_Points(PointNoNeedDownsample, false);
 }
 
 }  // namespace kuma_lio

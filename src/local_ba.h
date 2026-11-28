@@ -45,7 +45,7 @@ struct LbaParam {
     int min_points = 5;               // a node with this many points or fewer is neither a plane nor split
     int max_fix_points = 20;          // a finest cell stops absorbing marginalized points beyond this
     int max_iter = 3;                 // LM iterations per window
-    double imu_coef = 2.5e-5;         // weight of the IMU cost against the LiDAR eigenvalue cost
+    double imu_coef = 2.5e-5;         // weight of the IMU cost against the LiDAR eigenvalue cost; <= 0: LiDAR only
     double cov_gyr = 1e-4;            // [(rad/s)^2] per gyroscope sample
     double cov_acc = 1.0;             // [(m/s^2)^2] per accelerometer sample
     double rdw_gyr = 1e-4;            // [(rad/s)^2 / s] gyroscope bias random walk (Voxel-SLAM rdw_gyr)
