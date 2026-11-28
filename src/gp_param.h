@@ -62,8 +62,7 @@ class GpParam {
     int64_t dt_ns;         // node spacing, 1 / node_hz [s]
     double ds_scan_voxel;  // per-scan voxel-centroid leaf [m]
     double w_pt;           // per-point measurement variance [m^2]
-    double ppl_thr;        // point-to-plane residual gate [m]
-    double coeff_cov;      // lid_cov < w_pt * coeff_cov gate
+    double max_residual;   // a matched point is used when |z| < max_residual or H P H^T < w_pt [m]
     double imu_acc_chi2;   // gate on the accelerometer's Mahalanobis distance^2 (3 dof)
     double qc_pos;         // PSD of the jerk (WNOJ position prior) [m^2/s^5]
     double qc_rot;         // PSD of the angular acceleration (local WNOA attitude prior) [rad^2/s^3]
@@ -119,8 +118,7 @@ class GpParam {
             dt_ns = S_TO_NS(1.0 / GpKey<double>(g, "node_hz"));
             ds_scan_voxel = GpKey<double>(g, "ds_scan_voxel");
             w_pt = GpKey<double>(g, "w_pt");
-            ppl_thr = GpKey<double>(g, "nn_thresh");
-            coeff_cov = GpKey<double>(g, "coeff_cov");
+            max_residual = GpKey<double>(g, "max_residual");
             imu_acc_chi2 = GpKey<double>(g, "imu_acc_chi2");
             qc_pos = GpKey<double>(g, "qc_pos");
             qc_rot = GpKey<double>(g, "qc_rot");

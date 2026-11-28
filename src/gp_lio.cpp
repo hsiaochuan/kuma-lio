@@ -183,9 +183,10 @@ void GP_LIO::PredictNode(const Vec21& xk, Vec21& xn, Mat21& F, Mat21& GQGt) cons
     GQGt = G * Q * G.transpose();
 }
 
-void GP_LIO::InitState(const Eigen::Quaterniond& R0, int64_t t0_ns) {
+void GP_LIO::InitState(const Eigen::Quaterniond& R0, int64_t t0_ns, const Vec3& bg0) {
     anchor_ = R0.normalized();
     Vec21 x0 = Vec21::Zero();
+    x0.segment<3>(kBg) = bg0;
     Mat21 P0 = Mat21::Zero();
     P0.block<3, 3>(kPhi, kPhi).diagonal().setConstant(param->P0_rot);
     P0.block<3, 3>(kW, kW).diagonal().setConstant(param->P0_omega);
@@ -240,9 +241,9 @@ Coeff GP_LIO::MakeCoeff(int64_t t_ns) const {
     return Coeff(alpha, dt_s);
 }
 
-void GP_LIO::Interpolate(const Coeff& c, Interp& out, bool jacobian) const {
-    const Vec3 phi0 = x.segment<3>(kPhi), w0 = x.segment<3>(kW);
-    const Vec3 phi1 = x.segment<3>(NX + kPhi), w1 = x.segment<3>(NX + kW);
+void GP_LIO::Interpolate(const Coeff& c, const Vec42& xs, Interp& out, bool jacobian) const {
+    const Vec3 phi0 = xs.segment<3>(kPhi), w0 = xs.segment<3>(kW);
+    const Vec3 phi1 = xs.segment<3>(NX + kPhi), w1 = xs.segment<3>(NX + kW);
     const Mat3 R0 = anchor_.toRotationMatrix() * Exp(phi0);
     const Mat3 Jinv1 = JrInv(phi1);
     const Vec3 u1 = Jinv1 * w1;
@@ -256,12 +257,12 @@ void GP_LIO::Interpolate(const Coeff& c, Interp& out, bool jacobian) const {
     out.p.setZero();
     out.a.setZero();
     for (int j = 0; j < 3; ++j) {
-        out.p += c.lp[j] * x.segment<3>(kP + 3 * j) + c.pp[j] * x.segment<3>(NX + kP + 3 * j);
-        out.a += c.lpdd[j] * x.segment<3>(kP + 3 * j) + c.ppdd[j] * x.segment<3>(NX + kP + 3 * j);
+        out.p += c.lp[j] * xs.segment<3>(kP + 3 * j) + c.pp[j] * xs.segment<3>(NX + kP + 3 * j);
+        out.a += c.lpdd[j] * xs.segment<3>(kP + 3 * j) + c.ppdd[j] * xs.segment<3>(NX + kP + 3 * j);
     }
     // eq. (21)
-    out.bg = (1.0 - c.alpha) * x.segment<3>(kBg) + c.alpha * x.segment<3>(NX + kBg);
-    out.ba = (1.0 - c.alpha) * x.segment<3>(kBa) + c.alpha * x.segment<3>(NX + kBa);
+    out.bg = (1.0 - c.alpha) * xs.segment<3>(kBg) + c.alpha * xs.segment<3>(NX + kBg);
+    out.ba = (1.0 - c.alpha) * xs.segment<3>(kBa) + c.alpha * xs.segment<3>(NX + kBa);
     if (!jacobian) return;
 
     // eq. (52), (53)
@@ -324,6 +325,20 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
         pt.point_world = it.R * pt.point_body + it.p;
     }
     const double t_update = timer.ElapsedMiniSeconds(true);
+    InsertPoints();
+    const double t_map = timer.ElapsedMiniSeconds(true);
+    VLOG(1) << "time [ms]: update " << t_update << " map " << t_map << " points " << pt_meas.size() << " map size "
+            << kd_tree->validnum();
+    if (num_window_ % 1000 == 0) {
+        LOG(INFO) << "Node at " << NS_TO_S(t_cur_ns) << " s: v " << x.segment<3>(NX + kV).transpose() << " bg "
+                  << x.segment<3>(NX + kBg).transpose() << " ba " << x.segment<3>(NX + kBa).transpose() << " (std "
+                  << P.block<3, 3>(NX + kBa, NX + kBa).diagonal().cwiseSqrt().transpose() << ")";
+    }
+}
+
+void GP_LIO::InsertPoints() {
+    // the window's points with the updated window; a delayed insertion (with node k after the next window) was tried
+    // and lost on ntu_night_13
     accum_points.reserve(accum_points.size() + pt_meas.size());
     accum_nearest_points.reserve(accum_nearest_points.size() + pt_meas.size());
     for (const GpPointData& pt : pt_meas) {
@@ -333,20 +348,13 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
         accum_points.push_back(point);
         accum_nearest_points.push_back(pt.near_points);
     }
-    // the map takes the scans every 0.1 s, as RESPLE
-    if (accum_points.size() >= 2 && accum_points.back().GetTimeNs() - accum_points.front().GetTimeNs() > S_TO_NS(0.1)) {
+    // the map takes the scans every 0.1 s
+    if (accum_points.size() >= 2 &&
+        accum_points.back().GetTimeNs() - accum_points.front().GetTimeNs() > S_TO_NS(0.1)) {
         MapIncremental();
         LaserMapFovSegment();
         accum_points.clear();
         accum_nearest_points.clear();
-    }
-    const double t_map = timer.ElapsedMiniSeconds(true);
-    VLOG(1) << "time [ms]: update " << t_update << " map " << t_map << " points " << pt_meas.size() << " map size "
-            << kd_tree->validnum();
-    if (num_window_ % 1000 == 0) {
-        LOG(INFO) << "Node at " << NS_TO_S(t_cur_ns) << " s: v " << x.segment<3>(NX + kV).transpose() << " bg "
-                  << x.segment<3>(NX + kBg).transpose() << " ba " << x.segment<3>(NX + kBa).transpose() << " (std "
-                  << P.block<3, 3>(NX + kBa, NX + kBa).diagonal().cwiseSqrt().transpose() << ")";
     }
 }
 
@@ -388,13 +396,13 @@ int GP_LIO::Match() {
         kd_tree->Nearest_Search(point_w, MATCH_POINT, pt.near_points, dists, nn_radius);
         if (static_cast<int>(pt.near_points.size()) >= MATCH_POINT && dists[MATCH_POINT - 1] < nn_max_sq) {
             Vec4 abcd = Vec4::Zero();
-            if (EstiPlane(abcd, pt.near_points, param->plane_thresh)) {
-                const double pd2 = abcd.dot(pt.point_world.homogeneous());
-                if (pt.point_body.norm() > 81.0 * pd2 * pd2) {
-                    pt.if_valid = true;
-                    pt.ppl_normal = abcd.head<3>();
-                    pt.ppl_d = abcd(3);
-                }
+            // the residual may grow with the range (attitude error): FAST-LIO's 1 - 0.9 |pd| / sqrt(|p|) > 0.9,
+            // i.e. |pd| < sqrt(|p|) / 9
+            if (EstiPlane(abcd, pt.near_points, param->plane_thresh) &&
+                pt.point_body.norm() > 81.0 * std::pow(abcd.dot(pt.point_world.homogeneous()), 2)) {
+                pt.if_valid = true;
+                pt.ppl_normal = abcd.head<3>();
+                pt.ppl_d = abcd(3);
             }
         }
     }
@@ -441,28 +449,31 @@ void GP_LIO::PrepIMU(GpImuData& imu, const Mat42& P_prior) const {
     }
 }
 
-void GP_LIO::BuildSystem(int eff_lidar_num, const Mat42& P_prior, Mat42& N, Vec42& b) {
+int GP_LIO::BuildSystem(const Mat42& P_prior, Mat42& N, Vec42& b) {
     const int num_pt = static_cast<int>(pt_meas.size());
 #pragma omp parallel for num_threads(param->num_threads) schedule(dynamic) if (num_pt > kMinParallelPoints)
     for (int i = 0; i < num_pt; i++) {
-        if (pt_meas[i].if_valid) PrepLiDAR(pt_meas[i]);
+        GpPointData& pt = pt_meas[i];
+        if (!pt.if_valid) continue;
+        PrepLiDAR(pt);
+        // a residual above max_residual is dropped unless the prior already pins the point better than one
+        // measurement does (H P H^T < w_pt). A chi-square gate on z against H P H^T + w_pt (9 = 3 sigma) was tried:
+        // it cuts at ~0.3 m and lost on tuhh_night_09 (0.50 -> 1.25)
+        const double hph = pt.H * P_prior * pt.H.transpose();
+        pt.if_used = std::abs(pt.z) < param->max_residual || hph < param->w_pt;
     }
     for (GpImuData& imu : imu_meas) PrepIMU(imu, P_prior);
 
-    const int m = eff_lidar_num + 6 * static_cast<int>(imu_meas.size());
+    int num_used = 0;
+    for (const GpPointData& pt : pt_meas) num_used += pt.if_valid && pt.if_used;
+    const int m = num_used + 6 * static_cast<int>(imu_meas.size());
     Eigen::Matrix<double, Eigen::Dynamic, NY> H(m, NY);
     Eigen::VectorXd r(m), w(m);
-    H.setZero();
-    r.setZero();
     int row = 0;
     for (const GpPointData& pt : pt_meas) {
-        if (!pt.if_valid) continue;
-        // RESPLE's gate: a far residual is used only while the prior is still uncertain about it
-        const double lid_cov = pt.H * P_prior * pt.H.transpose() + param->w_pt;
-        if (std::abs(pt.z) < param->ppl_thr || lid_cov < param->w_pt * param->coeff_cov) {
-            r(row) = pt.z;
-            H.row(row) = pt.H;
-        }
+        if (!pt.if_valid || !pt.if_used) continue;
+        r(row) = pt.z;
+        H.row(row) = pt.H;
         w(row) = 1.0 / param->w_pt;
         row++;
     }
@@ -476,58 +487,45 @@ void GP_LIO::BuildSystem(int eff_lidar_num, const Mat42& P_prior, Mat42& N, Vec4
     const Eigen::Matrix<double, NY, Eigen::Dynamic> HtW = H.transpose() * w.asDiagonal();
     N.noalias() = HtW * H;
     b.noalias() = HtW * r;
+    return num_used;
 }
 
 void GP_LIO::IterativeUpdate() {
     const Vec42 x_prior = x;
     const Mat42 P_prior = P;
-    // the iteration control of RESPLE: re-associate after a converged step, stop one step after convergence
-    const int max_iter = 5;
-    const int n_iter = 1;
-    const double eps = 0.1;
-    bool converged = true;
-    int num_eff = 0;
-    int t = 0;
-    Timer timer, stage;
-    double t_match = 0.0, t_solve = 0.0;
+    // Gauss-Newton on the MAP of y_k: every iteration re-associates and re-linearises at the current estimate, until
+    // the step in attitude and position falls below kIterEps (rad, m). RESPLE's schedule (re-associate only after a
+    // 0.1 step converged) drifted 13-33 m at rest at 100 Hz; freezing the association after two iterations lost on
+    // ntu_night_13 and diverged at 100 Hz.
+    constexpr int kMaxIter = 5;
+    constexpr double kIterEps = 1e-3;
+    Timer timer;
+    int num_eff = 0, num_used = 0, iter = 0;
     Mat42 N;
     Vec42 b;
     const Mat42 I = Mat42::Identity();
-    for (int i = 0; i < max_iter; i++) {
-        if (converged) {
-            stage.ElapsedMiniSeconds(true);
-            num_eff = Match();
-            t_match += stage.ElapsedMiniSeconds(true);
-        }
-        stage.ElapsedMiniSeconds(true);
-        BuildSystem(num_eff, P_prior, N, b);
-        // Gauss-Newton step of eq. (54) without inverting the prior, (P^-1 + N)^-1 = (I + P N)^-1 P:
+    Eigen::PartialPivLU<Mat42> lu;
+    for (iter = 1; iter <= kMaxIter; ++iter) {
+        num_eff = Match();
+        num_used = BuildSystem(P_prior, N, b);
+        // the step of eq. (54) without inverting the prior, (P^-1 + N)^-1 = (I + P N)^-1 P:
         //   delta = -(I + P N)^-1 (e + P b),  e = x - x_prior
-        const Eigen::PartialPivLU<Mat42> lu(I + P_prior * N);
+        lu.compute(I + P_prior * N);
         const Vec42 delta = -lu.solve((x - x_prior) + P_prior * b);
         x += delta;
-        t_solve += stage.ElapsedMiniSeconds(true);
-
-        // convergence on the attitude increments, positions and biases of both nodes (RESPLE: control points + biases)
         double n2 = 0.0;
         for (int m = 0; m < 2; ++m) {
-            n2 += delta.segment<3>(m * NX + kPhi).squaredNorm() + delta.segment<3>(m * NX + kP).squaredNorm() +
-                  delta.segment<6>(m * NX + kBg).squaredNorm();
+            n2 += delta.segment<3>(m * NX + kPhi).squaredNorm() + delta.segment<3>(m * NX + kP).squaredNorm();
         }
-        converged = std::sqrt(n2) <= eps;
-        if (converged) t++;
-        if (!t && i == max_iter - 2) converged = true;
-        if (t > n_iter || i == max_iter - 1) {
-            P = lu.solve(P_prior);  // eq. (55)
-            P = 0.5 * (P + P.transpose()).eval();
-            break;
-        }
+        if (std::sqrt(n2) < kIterEps) break;
     }
+    P = lu.solve(P_prior);  // eq. (55), at the last linearisation point
+    P = 0.5 * (P + P.transpose()).eval();
     int acc_gated = 0;
     for (const GpImuData& imu : imu_meas) acc_gated += !imu.if_acc_valid;
-    VLOG(1) << "Points: " << pt_meas.size() << " Imu: " << imu_meas.size() << " (acc gated " << acc_gated
-            << ") Effect Points: " << num_eff
-            << " Time: " << timer.ElapsedMiniSeconds() << " match " << t_match << " solve " << t_solve;
+    VLOG(1) << "Points: " << pt_meas.size() << " matched " << num_eff << " used " << num_used << " Imu: "
+            << imu_meas.size() << " (acc gated " << acc_gated << ") iterations " << std::min(iter, kMaxIter)
+            << " Time: " << timer.ElapsedMiniSeconds();
 }
 
 void GP_LIO::LaserMapFovSegment() {

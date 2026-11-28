@@ -96,7 +96,8 @@ struct GpPointData {
     double z;  // residual h(x)
     PointVector near_points;  // the map neighbours of the last match, reused when the scan goes into the map
     gp::Row42 H;
-    bool if_valid = false;
+    bool if_valid = false;  // matched to a map plane
+    bool if_used = false;   // and passed the innovation gate
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 };
 struct GpImuData {
@@ -118,8 +119,9 @@ class GP_LIO {
     static constexpr int kMinParallelPoints = 128;
 
     void Init();
-    // the prior of node 0 at t0 (attitude R0 as the anchor, everything else zero), then the prediction of node 1
-    void InitState(const Eigen::Quaterniond& R0, int64_t t0_ns);
+    // the prior of node 0 at t0 (attitude R0 as the anchor, gyroscope bias bg0, everything else zero), then the
+    // prediction of node 1
+    void InitState(const Eigen::Quaterniond& R0, int64_t t0_ns, const Vec3& bg0);
     // the IEKF update of the window [t_{k-1}, t_k) with every measurement in it
     void ProcessMeasurement(MeasureGroup& measures);
     // marginalise node k-1 (freeze it as the anchor) and predict node k+1
@@ -131,7 +133,9 @@ class GP_LIO {
 
     gp::Coeff MakeCoeff(int64_t t_ns) const;
     // the in-window state at the current estimate (x and the anchor)
-    void Interpolate(const gp::Coeff& c, gp::Interp& out, bool jacobian) const;
+    void Interpolate(const gp::Coeff& c, gp::Interp& out, bool jacobian) const { Interpolate(c, x, out, jacobian); }
+    // the same for the window state xs: node 0's attitude is anchor_ * Exp(xs phi0)
+    void Interpolate(const gp::Coeff& c, const gp::Vec42& xs, gp::Interp& out, bool jacobian) const;
 
     std::shared_ptr<GpParam> param;
     Vec3 gravity = Vec3(0, 0, GRAVITY_NORM);  // a_world + gravity is the specific force in the world frame
@@ -146,8 +150,8 @@ class GP_LIO {
     static bool EstiPlane(Vec4& pca_result, const PointVector& point, double threshold);
     int Match();
     void IterativeUpdate();
-    // builds N = H^T W H and b = H^T W r at the current estimate
-    void BuildSystem(int eff_lidar_num, const gp::Mat42& P_prior, gp::Mat42& N, gp::Vec42& b);
+    // builds N = H^T W H and b = H^T W r at the current estimate; returns the number of LiDAR rows used
+    int BuildSystem(const gp::Mat42& P_prior, gp::Mat42& N, gp::Vec42& b);
     void PrepLiDAR(GpPointData& pt) const;
     void PrepIMU(GpImuData& imu, const gp::Mat42& P_prior) const;
     // the prediction of the next node from the current one: mean, F and G Q G^T
@@ -161,6 +165,9 @@ class GP_LIO {
     int64_t t_prev_ns = 0, t_cur_ns = 0;
     double dt_s = 0.0;
     int64_t num_window_ = 0;
+
+    // The map takes the window's points registered with the updated window, every 0.1 s.
+    void InsertPoints();
 
     BoxPointType localmap_box;
     bool localmap_box_initialized = false;

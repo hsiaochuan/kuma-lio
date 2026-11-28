@@ -92,7 +92,6 @@ class GpMapping {
     rosbag::Bag bag_;
 
     Eigen::Quaterniond q0_ = Eigen::Quaterniond::Identity();  // the initial attitude, from gravity
-    bool if_inertial_initialized = false;
     bool if_localmap_initialized = false;
 };
 

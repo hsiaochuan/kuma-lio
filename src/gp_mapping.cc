@@ -196,41 +196,39 @@ void GpMapping::IMUCallBack(const sensor_msgs::Imu::ConstPtr& msg_in) {
 }
 
 void GpMapping::Run() {
-    // as RESPLE: gravity from 15 IMU samples, the map from the first 0.1 s of points
-    static constexpr int INIT_IMU_COUNT = 15;
-    static constexpr int64_t INIT_POINTS_SPAN = S_TO_NS(0.1);
+    // static start: the first INIT_SPAN of points seed the map at the initial pose, and the IMU samples of the same
+    // interval give gravity (roll, pitch) and the gyroscope bias (doc Section 11.1)
+    static constexpr int64_t INIT_SPAN = S_TO_NS(0.1);
+    static constexpr int kMinInitImu = 10;
     if (!if_localmap_initialized) {
         if (points_buffer_.empty() || imu_buffer_.empty()) return;
-
-        // stationary init: gravity from the mean of the first IMU samples; the biases start at zero
-        if (!if_inertial_initialized) {
-            if (static_cast<int>(imu_buffer_.size()) < INIT_IMU_COUNT) {
-                LOG(INFO) << "Imu buffer is not enough, wait";
-                return;
-            }
-            Vec3 acc_sum = Vec3::Zero();
-            for (int i = 0; i < INIT_IMU_COUNT; ++i) acc_sum += imu_buffer_[i].linear_acceleration;
-
-            Vec3 mean_acc = acc_sum / INIT_IMU_COUNT;
-            Vec3 gravity_body = mean_acc.normalized() * GP_LIO::GRAVITY_NORM;
-            Mat3 R0 = Eigen::Quaterniond::FromTwoVectors(gravity_body.normalized(), Vec3(0, 0, 1)).toRotationMatrix();
-            double yaw = std::atan2(R0(1, 0), R0(0, 0));
-            R0 = Eigen::AngleAxisd(-yaw, Vec3::UnitZ()).toRotationMatrix() * R0;
-            q0_ = Eigen::Quaterniond(R0);
-            gp_lio_->gravity = q0_ * gravity_body;
-            if_inertial_initialized = true;
-            LOG(INFO) << "Inertial initialized, gravity: " << gp_lio_->gravity.transpose();
-        }
-
-        // the first INIT_POINTS_SPAN of points, at the initial pose, seed the ikd-tree; the first node is the first
-        // multiple of the node spacing after them (RESPLE's knot grid)
-        std::int64_t first_point_time_ns = points_buffer_.front().GetTimeNs();
-        std::int64_t end_time_ns = first_point_time_ns + INIT_POINTS_SPAN;
+        // the first node is the first multiple of the node spacing after the init span
+        const int64_t end_time_ns = points_buffer_.front().GetTimeNs() + INIT_SPAN;
         if (points_buffer_.back().GetTimeNs() < end_time_ns || imu_buffer_.back().time_ns < end_time_ns) {
             LOG(INFO) << "buffer is not enough, wait";
             return;
         }
         const int64_t t0_ns = (end_time_ns + param->dt_ns - 1) / param->dt_ns * param->dt_ns;
+
+        Vec3 acc_sum = Vec3::Zero(), gyro_sum = Vec3::Zero();
+        int n_imu = 0;
+        for (const Imu& imu : imu_buffer_) {
+            if (imu.time_ns >= t0_ns) break;
+            acc_sum += imu.linear_acceleration;
+            gyro_sum += imu.angular_velocity;
+            n_imu++;
+        }
+        CHECK_GE(n_imu, kMinInitImu) << "too few IMU samples in the init interval";
+        const Vec3 gravity_body = (acc_sum / n_imu).normalized() * GP_LIO::GRAVITY_NORM;
+        Mat3 R0 = Eigen::Quaterniond::FromTwoVectors(gravity_body.normalized(), Vec3(0, 0, 1)).toRotationMatrix();
+        const double yaw = std::atan2(R0(1, 0), R0(0, 0));
+        R0 = Eigen::AngleAxisd(-yaw, Vec3::UnitZ()).toRotationMatrix() * R0;
+        q0_ = Eigen::Quaterniond(R0);
+        gp_lio_->gravity = q0_ * gravity_body;
+        const Vec3 bg0 = gyro_sum / n_imu;
+        LOG(INFO) << "Static init from " << n_imu << " IMU samples: gravity " << gp_lio_->gravity.transpose()
+                  << " gyro bias " << bg0.transpose();
+
         PointCloud::Ptr init_points(new PointCloud);
         while (!points_buffer_.empty() && points_buffer_.front().GetTimeNs() < t0_ns) {
             init_points->emplace_back(points_buffer_.front());
@@ -249,7 +247,7 @@ void GpMapping::Run() {
         world_from_lidar = world_from_lidar * param->extrin_il_;
         pcl::transformPointCloud(*init_points, *init_points_world, world_from_lidar.Mat4d(), true);
         gp_lio_->kd_tree->Build(init_points_world->points);
-        gp_lio_->InitState(q0_, t0_ns);
+        gp_lio_->InitState(q0_, t0_ns, bg0);
         if_localmap_initialized = true;
         LOG(INFO) << "localmap initialized with " << init_points_world->size() << " points, first node at "
                   << NS_TO_S(t0_ns) << " s";

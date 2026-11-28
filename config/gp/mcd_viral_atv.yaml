@@ -17,16 +17,15 @@ extrin_R_il: [0.99985813160508060000, -0.0002258196228773494, -0.016842377168758
               -0.01684302179448474500, -0.0032461167514232880, -0.9998528768488223000]
 bag_save_en: false
 gp:
-  node_hz: 50           # GP node spacing 1 / node_hz, one window per IEKF update; 50 beat 100 and 40 on MCD, 20 diverges
+  node_hz: 50           # GP node spacing 1 / node_hz, one window per IEKF update; 100 runs too with qc_rot 1e3 (8 MCD bags: 50 Hz sum 6.9, 100 Hz 10.0 with td02 4.0)
   ds_scan_voxel: 0.5
   w_pt: 0.02
-  nn_thresh: 0.5
-  coeff_cov: 2.0
+  max_residual: 0.5    # a matched point is used when |point-to-plane| < this or the prior pins it (H P H^T < w_pt) [m]
   plane_thresh: 0.1  # max |point-to-plane| of the 5 neighbours when fitting [m]
   imu_acc_chi2: 11.345  # accelerometer chi-square gate, 3 dof (11.345 = 99%)
   # motion priors (the only motion hyperparameters): PSDs of jerk and angular acceleration, bias random walks
   qc_pos: 10000.0  # [m^2/s^5]
-  qc_rot: 10000.0  # [rad^2/s^3]; 8 MCD bags: 1e4 sum 6.4-6.7, 1e3 8.9, 1e2 8.0, 1e5 12.8
+  qc_rot: 10000.0  # [rad^2/s^3]; 50 Hz: 1e4 sum 6.9, 1e3 9.0 (8 MCD bags). 100 Hz needs 1e3: at 1e4 the node rates follow the LiDAR noise (3x jitter) and the map blurs
   qc_bg: 0.0      # RESPLE has no bias random walk
   qc_ba: 0.0
   # prior of the first node (start at rest, attitude from gravity)
