@@ -395,6 +395,9 @@ void GpMapping::PublishFrameEffectWorld() {
 void GpMapping::Savetrajectory() {
     LOG(INFO) << "Save states in imu frame";
     TrajectoryGenerator::save_to_tumtxt(trajectory_, (fs::path(output_dir) / "traj_log.txt").string());
+    LOG(INFO) << "timing [ms]:\n" << TimeProfiler::Instance().Report();
+    if (!TimeProfiler::Instance().Save((fs::path(output_dir) / "timing.txt").string()))
+        LOG(WARNING) << "could not write " << output_dir << "/timing.txt";
 }
 
 void GpMapping::Finish() { bag_.close(); }

@@ -39,6 +39,7 @@
 #include "eigen_type.h"
 #include "gp_param.h"
 #include "local_ba.h"
+#include "time_profiler.h"
 #include "timer.h"
 
 namespace kuma_lio {

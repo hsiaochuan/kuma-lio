@@ -331,6 +331,7 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
     const double t_update = timer.ElapsedMiniSeconds(true);
     UpdateLocalBA();
     const double t_map = timer.ElapsedMiniSeconds(true);
+    TimeProfiler::Instance().Add("gp/update", t_update + t_map);
     VLOG(1) << "time [ms]: update " << t_update << " lba " << t_map << " points " << pt_meas.size();
     if (num_window_ % 1000 == 0) {
         LOG(INFO) << "Node at " << NS_TO_S(t_cur_ns) << " s: v " << x.segment<3>(NX + kV).transpose() << " bg "
@@ -343,6 +344,7 @@ void GP_LIO::UpdateLocalBA() {
     for (const GpPointData& pt : pt_meas) lba_points_.push_back(LbaPoint{pt.point_world, pt.world_cov});
     if (t_cur_ns - lba_last_cut_ns_ < S_TO_NS(param->lba.frame_dt)) return;
     lba_last_cut_ns_ = t_cur_ns;
+    Timer timer;  // gp/lba: the windows that cut a BA frame
 
     // the frame is the end node: its points into the body frame there
     const Eigen::Isometry3d pose = NodePose(1);
@@ -361,6 +363,7 @@ void GP_LIO::UpdateLocalBA() {
     lba_points_.clear();
     // gravity is not used by a LiDAR-only BA
     if (lba->AddFrame(t_cur_ns, odom, std::move(points), gravity)) AlignToBA(lba->Newest());
+    TimeProfiler::Instance().Add("gp/lba", timer.ElapsedMiniSeconds());
 }
 
 void GP_LIO::AlignToBA(const LbaState& ba) {
@@ -544,11 +547,13 @@ void GP_LIO::IterativeUpdate() {
     }
     P = lu.solve(P_prior);  // eq. (55), at the last linearisation point
     P = 0.5 * (P + P.transpose()).eval();
+    const double t_iekf = timer.ElapsedMiniSeconds();
+    TimeProfiler::Instance().Add("gp/iekf", t_iekf);
     int acc_gated = 0;
     for (const GpImuData& imu : imu_meas) acc_gated += !imu.if_acc_valid;
     VLOG(1) << "Points: " << pt_meas.size() << " matched " << num_eff << " used " << num_used << " Imu: "
             << imu_meas.size() << " (acc gated " << acc_gated << ") iterations " << std::min(iter, kMaxIter)
-            << " Time: " << timer.ElapsedMiniSeconds();
+            << " Time: " << t_iekf;
 }
 
 }  // namespace kuma_lio

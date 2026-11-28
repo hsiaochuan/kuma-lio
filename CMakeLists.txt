@@ -145,6 +145,7 @@ add_executable(run_gp
         src/pose3.cpp
         src/stamp_pose.cpp
         src/timer.cpp
+        src/time_profiler.cpp
         )
 target_link_libraries(run_gp
         rtklib
