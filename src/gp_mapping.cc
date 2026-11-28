@@ -100,42 +100,32 @@ void GpMapping::PushScan(const PointCloud::Ptr& scan) {
 }
 
 void GpMapping::DownsampleScan(const PointCloud::Ptr& scan) const {
-    // One point per voxel of the whole scan (lidar frame): the centroid of its returns, with their mean time, as
-    // RESPLE's VoxelGrid.  Per scan, not per 10 ms knot window: the knot windows would keep ~1.7x the points.
+    // Uniform sampling of the whole scan (lidar frame): per voxel the raw return nearest to the voxel centre is kept,
+    // with its own position, time and intensity (no averaging). Per scan, not per node window.
     if (scan->empty()) return;
+    const double leaf = param->ds_scan_voxel;
     struct Cell {
-        Vec3 p = Vec3::Zero();
-        double dt = 0.0;  // [ns] summed time after the first point
-        double intensity = 0.0;
-        int n = 0;
+        int idx;
+        double d2;  // squared distance of point idx to the voxel centre
     };
     std::unordered_map<VOXEL_LOCATION, Cell> cells;
     std::vector<VOXEL_LOCATION> order;  // first-seen order, so the result does not depend on the hash
-    const int64_t t0 = scan->points.front().GetTimeNs();
-    for (const Point& pt : scan->points) {
-        const Vec3 p = pt.getVector3fMap().cast<double>();
-        const VOXEL_LOCATION key(p, param->ds_scan_voxel);
+    for (int i = 0; i < static_cast<int>(scan->size()); ++i) {
+        const Vec3 p = scan->points[i].getVector3fMap().cast<double>();
+        const VOXEL_LOCATION key(p, leaf);
+        const Vec3 centre = (Vec3(key.x, key.y, key.z) + Vec3::Constant(0.5)) * leaf;
+        const double d2 = (p - centre).squaredNorm();
         auto it = cells.find(key);
         if (it == cells.end()) {
-            it = cells.emplace(key, Cell()).first;
+            cells.emplace(key, Cell{i, d2});
             order.push_back(key);
+        } else if (d2 < it->second.d2) {
+            it->second = Cell{i, d2};
         }
-        Cell& c = it->second;
-        c.p += p;
-        c.dt += static_cast<double>(pt.GetTimeNs() - t0);
-        c.intensity += pt.intensity;
-        c.n++;
     }
     PointCloud::Ptr out(new PointCloud);
     out->reserve(order.size());
-    for (const VOXEL_LOCATION& key : order) {
-        const Cell& c = cells[key];
-        Point q{};
-        q.getVector3fMap() = (c.p / c.n).cast<float>();
-        q.intensity = static_cast<float>(c.intensity / c.n);
-        q.SetTimeNs(t0 + std::llround(c.dt / c.n));
-        out->push_back(q);
-    }
+    for (const VOXEL_LOCATION& key : order) out->push_back(scan->points[cells[key].idx]);
     scan->swap(*out);
     SortByTime(scan);
 }
@@ -197,37 +187,45 @@ void GpMapping::IMUCallBack(const sensor_msgs::Imu::ConstPtr& msg_in) {
 
 void GpMapping::Run() {
     // static start: the first INIT_SPAN of points seed the map at the initial pose, and the IMU samples of the same
-    // interval give gravity (roll, pitch) and the gyroscope bias (doc Section 11.1)
+    // interval give gravity (roll, pitch) and the gyroscope bias (doc Section 11.1). LiDAR-only: the world frame is the
+    // first body frame and the biases stay zero (nothing observes them)
     static constexpr int64_t INIT_SPAN = S_TO_NS(0.1);
     static constexpr int kMinInitImu = 10;
     if (!if_localmap_initialized) {
-        if (points_buffer_.empty() || imu_buffer_.empty()) return;
+        const bool use_imu = param->imu_enable_;
+        if (points_buffer_.empty() || (use_imu && imu_buffer_.empty())) return;
         // the first node is the first multiple of the node spacing after the init span
         const int64_t end_time_ns = points_buffer_.front().GetTimeNs() + INIT_SPAN;
-        if (points_buffer_.back().GetTimeNs() < end_time_ns || imu_buffer_.back().time_ns < end_time_ns) {
+        if (points_buffer_.back().GetTimeNs() < end_time_ns || (use_imu && imu_buffer_.back().time_ns < end_time_ns)) {
             LOG(INFO) << "buffer is not enough, wait";
             return;
         }
         const int64_t t0_ns = (end_time_ns + param->dt_ns - 1) / param->dt_ns * param->dt_ns;
 
-        Vec3 acc_sum = Vec3::Zero(), gyro_sum = Vec3::Zero();
-        int n_imu = 0;
-        for (const Imu& imu : imu_buffer_) {
-            if (imu.time_ns >= t0_ns) break;
-            acc_sum += imu.linear_acceleration;
-            gyro_sum += imu.angular_velocity;
-            n_imu++;
+        Vec3 bg0 = Vec3::Zero();
+        q0_ = Eigen::Quaterniond::Identity();
+        if (use_imu) {
+            Vec3 acc_sum = Vec3::Zero(), gyro_sum = Vec3::Zero();
+            int n_imu = 0;
+            for (const Imu& imu : imu_buffer_) {
+                if (imu.time_ns >= t0_ns) break;
+                acc_sum += imu.linear_acceleration;
+                gyro_sum += imu.angular_velocity;
+                n_imu++;
+            }
+            CHECK_GE(n_imu, kMinInitImu) << "too few IMU samples in the init interval";
+            const Vec3 gravity_body = (acc_sum / n_imu).normalized() * GP_LIO::GRAVITY_NORM;
+            Mat3 R0 = Eigen::Quaterniond::FromTwoVectors(gravity_body.normalized(), Vec3(0, 0, 1)).toRotationMatrix();
+            const double yaw = std::atan2(R0(1, 0), R0(0, 0));
+            R0 = Eigen::AngleAxisd(-yaw, Vec3::UnitZ()).toRotationMatrix() * R0;
+            q0_ = Eigen::Quaterniond(R0);
+            gp_lio_->gravity = q0_ * gravity_body;
+            bg0 = gyro_sum / n_imu;
+            LOG(INFO) << "Static init from " << n_imu << " IMU samples: gravity " << gp_lio_->gravity.transpose()
+                      << " gyro bias " << bg0.transpose();
+        } else {
+            LOG(INFO) << "LiDAR-only: no IMU, the world frame is the first body frame";
         }
-        CHECK_GE(n_imu, kMinInitImu) << "too few IMU samples in the init interval";
-        const Vec3 gravity_body = (acc_sum / n_imu).normalized() * GP_LIO::GRAVITY_NORM;
-        Mat3 R0 = Eigen::Quaterniond::FromTwoVectors(gravity_body.normalized(), Vec3(0, 0, 1)).toRotationMatrix();
-        const double yaw = std::atan2(R0(1, 0), R0(0, 0));
-        R0 = Eigen::AngleAxisd(-yaw, Vec3::UnitZ()).toRotationMatrix() * R0;
-        q0_ = Eigen::Quaterniond(R0);
-        gp_lio_->gravity = q0_ * gravity_body;
-        const Vec3 bg0 = gyro_sum / n_imu;
-        LOG(INFO) << "Static init from " << n_imu << " IMU samples: gravity " << gp_lio_->gravity.transpose()
-                  << " gyro bias " << bg0.transpose();
 
         PointCloud::Ptr init_points(new PointCloud);
         while (!points_buffer_.empty() && points_buffer_.front().GetTimeNs() < t0_ns) {
@@ -264,10 +262,11 @@ void GpMapping::Run() {
 
 bool GpMapping::CollectMeasures(const std::int64_t& meas_end) {
     if (points_buffer_.empty()) return false;
-    if (imu_buffer_.empty()) return false;
+    const bool use_imu = param->imu_enable_;
+    if (use_imu && imu_buffer_.empty()) return false;
 
     // buffer is not beyond the measures end
-    if (imu_buffer_.back().time_ns < meas_end) return false;
+    if (use_imu && imu_buffer_.back().time_ns < meas_end) return false;
     if (points_buffer_.back().GetTimeNs() < meas_end) return false;
 
     // push the imu data

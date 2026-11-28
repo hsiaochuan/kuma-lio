@@ -1,6 +1,7 @@
 common:
   lid_topic: "/livox/lidar"
   imu_topic: "/vn200/imu"
+  imu_enable: true  # false: LiDAR-only (no IMU factors, start at identity attitude), needs gp.qc_pos 10 + qc_rot 1 (1e4 spins in the first window; 100/10 diverges on tuhh_night_09)
   acc_ratio: false
   lidar_time_offset: 0
 
@@ -18,7 +19,7 @@ extrin_R_il: [1.000, 0.000, 0.000,
 bag_save_en: false
 gp:
   node_hz: 50           # GP node spacing 1 / node_hz, one window per IEKF update; 100 runs too with qc_rot 1e3 (8 MCD bags: 50 Hz sum 6.9, 100 Hz 10.0 with td02 4.0)
-  ds_scan_voxel: 0.5
+  ds_scan_voxel: 0.2
   w_pt: 0.01
   max_residual: 0.5    # a matched point is used when |point-to-plane| < this or the prior pins it (H P H^T < w_pt) [m]
   plane_thresh: 0.1  # max |point-to-plane| of the 5 neighbours when fitting [m]

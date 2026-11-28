@@ -46,6 +46,7 @@ class GpParam {
    public:
     std::string lidar_topic_;
     std::string imu_topic_;
+    bool imu_enable_;  // false: LiDAR-only, the IMU topic is not read and no IMU factor enters the update
     bool acc_ratio_;
     double lidar_time_offset_;
 
@@ -60,7 +61,7 @@ class GpParam {
 
     // the GP filter
     int64_t dt_ns;         // node spacing, 1 / node_hz [s]
-    double ds_scan_voxel;  // per-scan voxel-centroid leaf [m]
+    double ds_scan_voxel;  // per-scan uniform-sampling leaf [m]
     double w_pt;           // per-point measurement variance [m^2]
     double max_residual;   // a matched point is used when |z| < max_residual or H P H^T < w_pt [m]
     double imu_acc_chi2;   // gate on the accelerometer's Mahalanobis distance^2 (3 dof)
@@ -101,6 +102,7 @@ class GpParam {
             const YAML::Node common = yaml["common"];
             lidar_topic_ = GpKey<std::string>(common, "lid_topic");
             imu_topic_ = GpKey<std::string>(common, "imu_topic");
+            imu_enable_ = GpKey<bool>(common, "imu_enable");
             acc_ratio_ = GpKey<bool>(common, "acc_ratio");
             lidar_time_offset_ = GpKey<double>(common, "lidar_time_offset");
 

@@ -31,6 +31,7 @@
 #include <condition_variable>
 #include <csignal>
 #include <deque>
+#include <limits>
 #include <mutex>
 #include <thread>
 
@@ -134,17 +135,29 @@ int main(int argc, char **argv) {
         }
     }
     LOG(INFO) << "Go!";
-    const std::vector<std::string> topics = {mapping->param->lidar_topic_, mapping->param->imu_topic_};
+    // LiDAR-only: the IMU topic is not read at all
+    std::vector<std::string> topics = {mapping->param->lidar_topic_};
+    if (mapping->param->imu_enable_) topics.push_back(mapping->param->imu_topic_);
     rosbag::View view(bag, rosbag::TopicQuery(topics), start_time, end_time);
+    // the time origin: the first IMU stamp, or the first scan stamp when LiDAR-only
     for (const rosbag::MessageInstance &m : view) {
-        auto imu_msg = m.instantiate<sensor_msgs::Imu>();
-        if (m.getTopic() == mapping->param->imu_topic_ && imu_msg) {
-            double start_offset_time = imu_msg->header.stamp.toSec();
-            CHECK(std::isnan(kuma_lio::global_offset_time));
-            kuma_lio::global_offset_time = start_offset_time;
-            LOG(INFO) << "Offset time: " << std::fixed << start_offset_time;
-            break;
+        double start_offset_time = std::numeric_limits<double>::quiet_NaN();
+        if (mapping->param->imu_enable_) {
+            auto imu_msg = m.instantiate<sensor_msgs::Imu>();
+            if (m.getTopic() == mapping->param->imu_topic_ && imu_msg) start_offset_time = imu_msg->header.stamp.toSec();
+        } else if (m.getTopic() == mapping->param->lidar_topic_) {
+            if (auto livox_msg = m.instantiate<livox_ros_driver::CustomMsg>()) {
+                start_offset_time = livox_msg->header.stamp.toSec();
+            } else if (auto cloud_msg = m.instantiate<sensor_msgs::PointCloud2>()) {
+                start_offset_time = cloud_msg->header.stamp.toSec();
+            }
+            start_offset_time += mapping->param->lidar_time_offset_;
         }
+        if (std::isnan(start_offset_time)) continue;
+        CHECK(std::isnan(kuma_lio::global_offset_time));
+        kuma_lio::global_offset_time = start_offset_time;
+        LOG(INFO) << "Offset time: " << std::fixed << start_offset_time;
+        break;
     }
 
     // The reader thread reads and decodes the bag and builds the lidar scans; this thread takes the items in bag

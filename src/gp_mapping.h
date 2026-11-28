@@ -66,7 +66,7 @@ class GpMapping {
 
    private:
     void AddScanToBuffer(const PointCloud::Ptr& scan);
-    // Voxel-centroid downsampling of a whole scan, ds_scan_voxel leaf.
+    // Uniform sampling of a whole scan, ds_scan_voxel leaf: the raw point nearest to each voxel centre.
     void DownsampleScan(const PointCloud::Ptr& scan) const;
     bool CollectMeasures(const std::int64_t& meas_end);
     void PostUpdate();
