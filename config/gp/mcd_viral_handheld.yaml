@@ -20,7 +20,7 @@ bag_save_en: false
 gp:
   node_hz: 50           # GP node spacing 1 / node_hz, one window per IEKF update; 100 runs too with qc_rot 1e3 (8 MCD bags: 50 Hz sum 6.9, 100 Hz 10.0 with td02 4.0)
   ds_scan_voxel: 0.2
-  w_pt: 0.01
+  w_pt: 0.005  # constant part of the point-to-plane variance (plus the plane's and the point's own) [m^2]; 8 MCD bags: 0.005 sum 4.71, 0.003 / 0.01 / 0.02 worse
   max_residual: 0.5    # a matched point is used when |point-to-plane| < this or the prior pins it (H P H^T < w_pt) [m]
   imu_acc_chi2: 11.345  # accelerometer chi-square gate, 3 dof (11.345 = 99%)
   # motion priors (the only motion hyperparameters): PSDs of jerk and angular acceleration, bias random walks
@@ -37,7 +37,7 @@ gp:
   cov_bg: [1.0e-3, 1.0e-3, 1.0e-3]  # RESPLE has 0.2: the GP then lets the bias absorb a LiDAR-driven spin at rest (kth_night_05 diverged)
   cov_ba: [0.2, 0.2, 0.2]
   # per-sample IMU noise variances (RESPLE's)
-  cov_acc: [1.0, 1.0, 1.0]
+  cov_acc: [0.25, 0.25, 0.25]  # 1.0 (RESPLE's) with the BA map: z drift on kth_day_06; 0.1 worse
   cov_gyro: [0.1, 0.1, 0.1]
 # the local map: adaptive voxel map of a LiDAR-only sliding-window BA (src/local_ba.h), values of the old
 # config/resple voxel-map build. One frame per frame_dt; after every BA its newest pose is a position + attitude
@@ -58,4 +58,4 @@ lba:
   angle_err: 0.05
   map_range: 200.0
   fb_std_pos: 0.01     # [m] BA position observation
-  fb_std_ort: 0.002    # [rad] BA attitude observation
+  fb_std_ort: 0.01     # [rad] BA attitude observation; 0.002 pins the LiDAR-only BA's tilt over the IMU's (kth_day_06 z drift)

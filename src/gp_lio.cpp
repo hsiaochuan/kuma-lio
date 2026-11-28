@@ -399,16 +399,24 @@ void GP_LIO::AlignToBA(const LbaState& ba) {
             << std::sqrt(S(0, 0) - r_var(0)) << " m " << std::sqrt(S(3, 3) - r_var(3)) << " rad";
 }
 
-int GP_LIO::Match() {
+int GP_LIO::Match(const Mat42& P_prior, bool first) {
     const int num_pt = static_cast<int>(pt_meas.size());
 #pragma omp parallel for num_threads(param->num_threads) schedule(dynamic) if (num_pt > kMinParallelPoints)
     for (int i = 0; i < num_pt; i++) {
         GpPointData& pt = pt_meas[i];
         pt.if_valid = false;
         Interp it;
-        Interpolate(pt.coeff, it, false);
+        Interpolate(pt.coeff, it, first);
         pt.point_world = it.R * pt.point_body + it.p;
-        const Mat3 var_w = it.R * pt.body_cov * it.R.transpose() + param->lba.pose_var * Mat3::Identity();
+        if (first) {
+            // Voxel-SLAM's var_world: the state's uncertainty of this world point, J P J^T with J = d(point_world)/dx
+            // (the LiDAR row of eq. 29 without the normal), once per window at the prior
+            Mat3x42 J = -it.R * Skew(pt.point_body) * it.S;
+            J += it.P;
+            pt.state_cov = J * P_prior * J.transpose();
+        }
+        const Mat3 var_meas = it.R * pt.body_cov * it.R.transpose();
+        const Mat3 var_w = var_meas + pt.state_cov;
         PlaneHit hit;
         // the residual may grow with the range (attitude error): FAST-LIO's 1 - 0.9 |pd| / sqrt(|p|) > 0.9,
         // i.e. |pd| < sqrt(|p|) / 9
@@ -417,6 +425,9 @@ int GP_LIO::Match() {
             pt.if_valid = true;
             pt.ppl_normal = hit.normal;
             pt.ppl_d = hit.d;
+            // as Voxel-SLAM's R^-1 = 1 / (0.0005 + sigma_d): w_pt plus the plane's and the point's variance along n,
+            // but without the state part (it is in P already; with it ntu_day_02 0.153 -> 0.25)
+            pt.r_var = param->w_pt + hit.plane_sigma + hit.normal.dot(var_meas * hit.normal);
         }
     }
     int eff = 0;
@@ -470,10 +481,9 @@ int GP_LIO::BuildSystem(const Mat42& P_prior, Mat42& N, Vec42& b) {
         if (!pt.if_valid) continue;
         PrepLiDAR(pt);
         // a residual above max_residual is dropped unless the prior already pins the point better than one
-        // measurement does (H P H^T < w_pt). A chi-square gate on z against H P H^T + w_pt (9 = 3 sigma) was tried:
-        // it cuts at ~0.3 m and lost on tuhh_night_09 (0.50 -> 1.25)
+        // measurement does (H P H^T < its variance)
         const double hph = pt.H * P_prior * pt.H.transpose();
-        pt.if_used = std::abs(pt.z) < param->max_residual || hph < param->w_pt;
+        pt.if_used = std::abs(pt.z) < param->max_residual || hph < pt.r_var;
     }
     for (GpImuData& imu : imu_meas) PrepIMU(imu, P_prior);
 
@@ -487,7 +497,7 @@ int GP_LIO::BuildSystem(const Mat42& P_prior, Mat42& N, Vec42& b) {
         if (!pt.if_valid || !pt.if_used) continue;
         r(row) = pt.z;
         H.row(row) = pt.H;
-        w(row) = 1.0 / param->w_pt;
+        w(row) = 1.0 / pt.r_var;
         row++;
     }
     for (const GpImuData& imu : imu_meas) {
@@ -519,7 +529,7 @@ void GP_LIO::IterativeUpdate() {
     const Mat42 I = Mat42::Identity();
     Eigen::PartialPivLU<Mat42> lu;
     for (iter = 1; iter <= kMaxIter; ++iter) {
-        num_eff = Match();
+        num_eff = Match(P_prior, iter == 1);
         num_used = BuildSystem(P_prior, N, b);
         // the step of eq. (54) without inverting the prior, (P^-1 + N)^-1 = (I + P N)^-1 P:
         //   delta = -(I + P N)^-1 (e + P b),  e = x - x_prior

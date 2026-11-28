@@ -63,8 +63,8 @@ class GpParam {
     // the GP filter
     int64_t dt_ns;         // node spacing, 1 / node_hz [s]
     double ds_scan_voxel;  // per-scan uniform-sampling leaf [m]
-    double w_pt;           // per-point measurement variance [m^2]
-    double max_residual;   // a matched point is used when |z| < max_residual or H P H^T < w_pt [m]
+    double w_pt;           // constant part of the point-to-plane variance (Voxel-SLAM's 0.0005) [m^2]
+    double max_residual;   // a matched point is used when |z| < max_residual or H P H^T < its variance [m]
     double imu_acc_chi2;   // gate on the accelerometer's Mahalanobis distance^2 (3 dof)
     double qc_pos;         // PSD of the jerk (WNOJ position prior) [m^2/s^5]
     double qc_rot;         // PSD of the angular acceleration (local WNOA attitude prior) [rad^2/s^3]

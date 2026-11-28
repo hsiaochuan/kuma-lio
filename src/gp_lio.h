@@ -98,6 +98,8 @@ struct GpPointData {
     double z;  // residual h(x)
     Mat3 body_cov;   // covariance of point_body (range and beam direction errors)
     Mat3 world_cov;  // of point_world, with the attitude it was registered with
+    Mat3 state_cov;  // of point_world from the window prior (J P J^T)
+    double r_var;    // variance of the point-to-plane residual (Voxel-SLAM: w_pt + plane + point)
     gp::Row42 H;
     bool if_valid = false;  // matched to a map plane
     bool if_used = false;   // and passed the innovation gate
@@ -149,7 +151,8 @@ class GP_LIO {
 
    private:
     friend struct GpLioTest;  // the finite-difference Jacobian check
-    int Match();
+    // first: also the state covariance of every point (J P_prior J^T), kept for the later iterations
+    int Match(const gp::Mat42& P_prior, bool first);
     void IterativeUpdate();
     // builds N = H^T W H and b = H^T W r at the current estimate; returns the number of LiDAR rows used
     int BuildSystem(const gp::Mat42& P_prior, gp::Mat42& N, gp::Vec42& b);
