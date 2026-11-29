@@ -137,7 +137,7 @@ class LocalBA {
     void AddFixedPoints(const std::vector<Vec3>& points, double var);
     void AddImu(int64_t time_ns, const Vec3& gyro, const Vec3& acc);
     void SetGravity(const Vec3& gravity_up) { g_ = -gravity_up; }
-    bool AddFrame(int64_t time_ns, const LbaState& odom, std::vector<LbaPoint> points);
+    bool AddFrame(int64_t time_ns, const LbaState& odom, std::vector<LbaPoint> points, bool optimize = true);
     // The scan AddFrame marginalized, once; false when the last AddFrame marginalized nothing.
     bool TakeMarginalized(MargScan* scan);
 

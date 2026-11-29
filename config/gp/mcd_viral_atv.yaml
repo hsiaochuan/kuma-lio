@@ -57,5 +57,6 @@ lba:
   range_err: 0.02
   angle_err: 0.05
   map_range: 200.0
+  optimize: true       # false: the voxel map only (no BA, no BA observation)
   fb_std_pos: 0.01     # [m] BA position observation
   fb_std_ort: 0.01     # [rad] BA attitude observation; 0.002 pins the LiDAR-only BA's tilt over the IMU's (kth_day_06 z drift)

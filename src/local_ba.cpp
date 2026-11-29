@@ -196,7 +196,7 @@ void LocalBA::AddImu(int64_t time_ns, const Vec3& gyro, const Vec3& acc) {
     imu_buf_.push_back(imu);
 }
 
-bool LocalBA::AddFrame(int64_t time_ns, const LbaState& odom, std::vector<LbaPoint> points) {
+bool LocalBA::AddFrame(int64_t time_ns, const LbaState& odom, std::vector<LbaPoint> points, bool optimize) {
     CHECK(param_.imu_coef <= 0 || g_.squaredNorm() > 0) << "LocalBA with IMU factors: SetGravity before AddFrame";
     has_marg_ = false;
 
@@ -237,7 +237,7 @@ bool LocalBA::AddFrame(int64_t time_ns, const LbaState& odom, std::vector<LbaPoi
     Refresh(true);
     const double t_refresh = timer.ElapsedMiniSeconds(true);
     const bool full = static_cast<int>(frames_.size()) >= param_.win_size;
-    if (full) Optimize();
+    if (full && optimize) Optimize();
     const double t_optimize = timer.ElapsedMiniSeconds(true);
     if (full) {
         Frame& oldest = frames_.front();

@@ -361,7 +361,8 @@ void GP_LIO::UpdateLocalBA() {
         points[i].var = Rt * lba_points_[i].var * odom.R;
     }
     lba_points_.clear();
-    if (lba->AddFrame(t_cur_ns, odom, std::move(points)))
+
+    if (lba->AddFrame(t_cur_ns, odom, std::move(points), param->lba_optimize) && param->lba_optimize)
         AlignToBA(lba->Newest());
     TimeProfiler::Instance().Add("gp/lba", timer.ElapsedMiniSeconds());
 }

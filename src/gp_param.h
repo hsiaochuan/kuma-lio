@@ -85,6 +85,7 @@ class GpParam {
     // the local map: the adaptive voxel map of a LiDAR-only sliding-window BA (src/local_ba.h), one frame per
     // lba.frame_dt; after every BA the newest frame's pose is an observation of the end node (one Kalman update)
     LbaParam lba;
+    bool lba_optimize;  // false: the voxel map only, no BA and no BA observation (AlignToBA)
     double fb_std_pos;  // [m] sigma of the BA position observation
     double fb_std_ort;  // [rad] sigma of the BA attitude observation
 
@@ -154,6 +155,7 @@ class GpParam {
             lba.map_range = GpKey<double>(b, "map_range");
             lba.imu_coef = 0.0;  // LiDAR only
             lba.num_threads = num_threads;
+            lba_optimize = GpKey<bool>(b, "optimize");
             fb_std_pos = GpKey<double>(b, "fb_std_pos");
             fb_std_ort = GpKey<double>(b, "fb_std_ort");
         } catch (const YAML::Exception& e) {
