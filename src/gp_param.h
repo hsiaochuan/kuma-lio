@@ -67,12 +67,13 @@ class GpParam {
     double max_residual;   // a matched point is used when |z| < max_residual or H P H^T < its variance [m]
     double imu_acc_chi2;   // gate on the accelerometer's Mahalanobis distance^2 (3 dof)
     double qc_pos;         // PSD of the jerk (WNOJ position prior) [m^2/s^5]
-    double qc_rot;         // PSD of the angular acceleration (local WNOA attitude prior) [rad^2/s^3]
+    double qc_rot;         // PSD of the angular jerk (local WNOJ attitude prior, GPTR) [rad^2/s^5]
     double qc_bg;          // PSD of the gyroscope bias random walk [rad^2/s^3]
     double qc_ba;          // PSD of the accelerometer bias random walk [m^2/s^5]
     // prior variances of the first node
     double P0_rot;
     double P0_omega;
+    double P0_alpha;
     double P0_pos;
     double P0_vel;
     double P0_acc;
@@ -130,6 +131,7 @@ class GpParam {
             qc_ba = GpKey<double>(g, "qc_ba");
             P0_rot = GpKey<double>(g, "P0_rot");
             P0_omega = GpKey<double>(g, "P0_omega");
+            P0_alpha = GpKey<double>(g, "P0_alpha");
             P0_pos = GpKey<double>(g, "P0_pos");
             P0_vel = GpKey<double>(g, "P0_vel");
             P0_acc = GpKey<double>(g, "P0_acc");
