@@ -136,7 +136,8 @@ class LocalBA {
     // keyframe_loading).  Their voxels are refit by the next Refresh, i.e. in the next AddFrame.
     void AddFixedPoints(const std::vector<Vec3>& points, double var);
     void AddImu(int64_t time_ns, const Vec3& gyro, const Vec3& acc);
-    bool AddFrame(int64_t time_ns, const LbaState& odom, std::vector<LbaPoint> points, const Vec3& gravity);
+    void SetGravity(const Vec3& gravity_up) { g_ = -gravity_up; }
+    bool AddFrame(int64_t time_ns, const LbaState& odom, std::vector<LbaPoint> points);
     // The scan AddFrame marginalized, once; false when the last AddFrame marginalized nothing.
     bool TakeMarginalized(MargScan* scan);
 
@@ -228,7 +229,7 @@ class LocalBA {
     void Optimize();
 
     LbaParam param_;
-    Vec3 g_;  // gravity acceleration, world frame
+    Vec3 g_;
     Eigen::Matrix<double, 6, 6> noise_meas_, noise_walk_;
     std::deque<Imu> imu_buf_;
     std::deque<Frame, Eigen::aligned_allocator<Frame>> frames_;

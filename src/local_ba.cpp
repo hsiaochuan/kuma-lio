@@ -196,8 +196,8 @@ void LocalBA::AddImu(int64_t time_ns, const Vec3& gyro, const Vec3& acc) {
     imu_buf_.push_back(imu);
 }
 
-bool LocalBA::AddFrame(int64_t time_ns, const LbaState& odom, std::vector<LbaPoint> points, const Vec3& gravity) {
-    g_ = -gravity;
+bool LocalBA::AddFrame(int64_t time_ns, const LbaState& odom, std::vector<LbaPoint> points) {
+    CHECK(param_.imu_coef <= 0 || g_.squaredNorm() > 0) << "LocalBA with IMU factors: SetGravity before AddFrame";
     has_marg_ = false;
 
     Frame frame;

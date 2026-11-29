@@ -60,6 +60,7 @@ void FastLio::Init(const std::string& pgo_config) {
 void FastLio::Start(const FastLioState& state, const Vec3& gravity_up, int64_t time_ns, const Imu& last_imu) {
     x = state;
     gravity = gravity_up;
+    lba->SetGravity(gravity_up);
     last_end_ns = time_ns;
     last_imu_ = last_imu;
 }
@@ -477,7 +478,7 @@ void FastLio::ProcessMeasurement(MeasureGroup& measures) {
     for (const FastLioPoint& pt : points) frame_points.push_back(LbaPoint{pt.body, pt.var});
     // Voxel-SLAM keyframe_loading, before the frame goes in so one Refresh covers both
     if (loop) loop->ReloadKeyframe(x.p);
-    if (lba->AddFrame(measures.mea_end_, odom, std::move(frame_points), gravity)) {
+    if (lba->AddFrame(measures.mea_end_, odom, std::move(frame_points))) {
         LocalBA::MargScan scan;
         Eigen::Isometry3d dx;
         if (loop && lba->TakeMarginalized(&scan) &&
