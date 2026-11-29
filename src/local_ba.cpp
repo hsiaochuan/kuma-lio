@@ -546,13 +546,23 @@ bool LocalBA::Query(const LbaPoint& pv, PlaneHit* hit) const {
     const VOXEL_LOCATION loc(pv.p, param_.voxel_size);
     if (MatchRoot(loc, pv, hit)) return true;
     // near a voxel face the plane may live in the neighbour
-    VOXEL_LOCATION near = loc;
     const Vec3 rel = pv.p / param_.voxel_size - Vec3(loc.x, loc.y, loc.z);  // in [0, 1)
-    if (rel[0] > 0.75) near.x++; else if (rel[0] < 0.25) near.x--;
-    if (rel[1] > 0.75) near.y++; else if (rel[1] < 0.25) near.y--;
-    if (rel[2] > 0.75) near.z++; else if (rel[2] < 0.25) near.z--;
-    if (near == loc) return false;
-    return MatchRoot(near, pv, hit);
+    int step[3];
+    for (int k = 0; k < 3; ++k) step[k] = rel[k] > 0.75 ? 1 : (rel[k] < 0.25 ? -1 : 0);
+    // every non-empty subset of the near axes: 3 faces, 3 edges, 1 corner at most; the smallest |distance| wins
+    bool found = false;
+    PlaneHit cand;
+    for (int mask = 1; mask < 8; ++mask) {
+        bool valid = true;
+        for (int k = 0; k < 3; ++k) valid &= !((mask >> k) & 1) || step[k] != 0;
+        if (!valid) continue;
+        const VOXEL_LOCATION near(loc.x + ((mask & 1) ? step[0] : 0), loc.y + ((mask & 2) ? step[1] : 0),
+                                  loc.z + ((mask & 4) ? step[2] : 0));
+        if (!MatchRoot(near, pv, &cand)) continue;
+        if (!found || std::abs(cand.signed_dist) < std::abs(hit->signed_dist)) *hit = cand;
+        found = true;
+    }
+    return found;
 }
 
 bool LocalBA::PlaneNormal(const Vec3& p, Vec3* normal) const {

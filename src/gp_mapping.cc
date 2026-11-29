@@ -189,7 +189,7 @@ void GpMapping::Run() {
     // static start: the first INIT_SPAN of points seed the map at the initial pose, and the IMU samples of the same
     // interval give gravity (roll, pitch) and the gyroscope bias (doc Section 11.1). LiDAR-only: the world frame is the
     // first body frame and the biases stay zero (nothing observes them)
-    static constexpr int64_t INIT_SPAN = S_TO_NS(0.1);
+    static constexpr int64_t INIT_SPAN = S_TO_NS(0.5);
     static constexpr int kMinInitImu = 10;
     if (!if_localmap_initialized) {
         const bool use_imu = param->imu_enable_;
