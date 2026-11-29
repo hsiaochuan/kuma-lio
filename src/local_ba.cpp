@@ -352,8 +352,8 @@ void LocalBA::Refresh(bool dirty_only) {
     const int W = static_cast<int>(frames_.size());
     // a window of one frame has no factors, so there are none to reuse in the next
     if (W <= 2) dirty_only = false;
-    const int num_roots = static_cast<int>(active_.size());
-#pragma omp parallel num_threads(param_.num_threads) if (num_roots > 256)
+    const int N_active = static_cast<int>(active_.size());
+#pragma omp parallel num_threads(param_.num_threads) if (N_active > 256)
     {
         RefitScratch scratch;
         scratch.win.resize(kCells * W);
@@ -361,7 +361,7 @@ void LocalBA::Refresh(bool dirty_only) {
         scratch.all.resize(kCells);
         scratch.cov.resize(kCells);
 #pragma omp for schedule(dynamic, 32)
-        for (int i = 0; i < num_roots; ++i) {
+        for (int i = 0; i < N_active; ++i) {
             Root& root = *active_[i];
             if (dirty_only && !root.dirty) continue;
             RefitRoot(&root, &scratch);
