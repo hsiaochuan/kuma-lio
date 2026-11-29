@@ -22,6 +22,8 @@
 
 #include "gp_lio.h"
 
+#include <unordered_map>
+
 namespace kuma_lio {
 namespace gp {
 
@@ -121,135 +123,127 @@ Coeff::Coeff(double a, double d) : alpha(a) {
     // eq. (15): position WNOJ, quintic Hermite
     lp = {b * b * b * (1 + 3 * a + 6 * a * a), d * a * b * b * b * (1 + 3 * a), 0.5 * d * d * a * a * b * b * b};
     pp = {a * a * a * (10 - 15 * a + 6 * a * a), -d * a * a * a * b * (4 - 3 * a), 0.5 * d * d * a * a * a * b * b};
-    lpd = {-30.0 / d * a * a * b * b, b * b * (1 - 3 * a) * (1 + 5 * a), 0.5 * d * a * b * b * (2 - 5 * a)};
-    ppd = {30.0 / d * a * a * b * b, -a * a * (12 - 28 * a + 15 * a * a), 0.5 * d * a * a * b * (3 - 5 * a)};
     lpdd = {60.0 / (d * d) * a * b * (2 * a - 1), 12.0 / d * a * b * (5 * a - 3), b * (10 * a * a - 8 * a + 1)};
     ppdd = {-60.0 / (d * d) * a * b * (2 * a - 1), 12.0 / d * a * b * (5 * a - 2), a * (10 * a * a - 12 * a + 3)};
-}
-
-namespace {
-// central differences of a 3-vector function of theta (the second-order terms of GPTR eq. 20, needed per node only)
-constexpr double kFdStep = 1e-6;
-template <class F>
-Mat3 NumJac(const Vec3& theta, F f) {
-    Mat3 J;
-    for (int j = 0; j < 3; ++j) {
-        Vec3 dp = theta, dm = theta;
-        dp(j) += kFdStep;
-        dm(j) -= kFdStep;
-        J.col(j) = (f(dp) - f(dm)) / (2.0 * kFdStep);
-    }
-    return J;
-}
-}  // namespace
-
-EndRot MakeEndRot(const Vec3& phi, const Vec3& omega, const Vec3& alpha, bool jacobian) {
-    EndRot er;
-    er.Jinv = JrInv(phi);
-    er.thd = er.Jinv * omega;
-    er.D1 = D(phi, omega);
-    er.thdd = er.Jinv * alpha + er.D1 * er.thd;
-    er.jacobian = jacobian;
-    if (!jacobian) return er;
-    // theta_ddot = Jr^-1(phi) alpha + D(phi, omega) Jr^-1(phi) omega; D(phi, w) u is linear in w
-    const Vec3 u = er.thd;
-    Mat3 M;  // d [D(phi, w) u] / d w at fixed u
-    for (int i = 0; i < 3; ++i) M.col(i) = D(phi, Vec3::Unit(i)) * u;
-    er.Fomega = er.D1 * er.Jinv + M;
-    er.Fphi = D(phi, alpha) + er.D1 * er.D1 + NumJac(phi, [&](const Vec3& t) { return Vec3(D(t, omega) * u); });
-    return er;
-}
-
-Vec9 RotLocalToNode(const Vec9& gamma, Mat9* J) {
-    const Vec3 th = gamma.segment<3>(0), thd = gamma.segment<3>(3), thdd = gamma.segment<3>(6);
-    const Mat3 Jth = Jr(th);
-    const Mat3 Eth = E(th, thd);
-    Vec9 rho;
-    rho << th, Jth * thd, Jth * thdd + Eth * thd;
-    if (J) {
-        // E(theta, u) is linear in u
-        Mat3 N;
-        for (int i = 0; i < 3; ++i) N.col(i) = E(th, Vec3::Unit(i)) * thd;
-        J->setZero();
-        J->block<3, 3>(0, 0).setIdentity();
-        J->block<3, 3>(3, 0) = Eth;
-        J->block<3, 3>(3, 3) = Jth;
-        J->block<3, 3>(6, 0) = E(th, thdd) + NumJac(th, [&](const Vec3& t) { return Vec3(E(t, thd) * thd); });
-        J->block<3, 3>(6, 3) = Eth + N;
-        J->block<3, 3>(6, 6) = Jth;
-    }
-    return rho;
+    // eq. (18): attitude local WNOA, cubic Hermite
+    lr2 = d * a * b * b;
+    pr1 = a * a * (3 - 2 * a);
+    pr2 = -d * a * a * b;
+    lr2d = b * (1 - 3 * a);
+    pr1d = 6.0 / d * a * b;
+    pr2d = a * (3 * a - 2);
 }
 
 }  // namespace gp
 
 using namespace gp;
 
-void GP_LIO::Init() {
-    dt_s = NS_TO_S(static_cast<double>(param->dt_ns));
-    lba = std::make_unique<LocalBA>(param->lba);
-    LOG(INFO) << "voxel map + LiDAR-only local BA: voxel " << param->lba.voxel_size << " window "
-              << param->lba.win_size << " frame " << param->lba.frame_dt << " s";
+void VoxelCentroid(PointCloud& cloud, double leaf) {
+    struct Acc {
+        double x = 0, y = 0, z = 0, intensity = 0;
+        int64_t t = 0;
+        int n = 0;
+    };
+    std::unordered_map<VOXEL_LOCATION, int> index;
+    std::vector<Acc> acc;
+    acc.reserve(cloud.size());
+    for (const Point& p : cloud.points) {
+        const VOXEL_LOCATION loc(Vec3(p.x, p.y, p.z), leaf);
+        auto it = index.find(loc);
+        if (it == index.end()) {
+            it = index.emplace(loc, static_cast<int>(acc.size())).first;
+            acc.emplace_back();
+        }
+        Acc& a = acc[it->second];
+        a.x += p.x;
+        a.y += p.y;
+        a.z += p.z;
+        a.intensity += p.intensity;
+        a.t += p.GetTimeNs();
+        a.n++;
+    }
+    PointCloud out;
+    out.reserve(acc.size());
+    for (const Acc& a : acc) {
+        Point q{};
+        q.x = static_cast<float>(a.x / a.n);
+        q.y = static_cast<float>(a.y / a.n);
+        q.z = static_cast<float>(a.z / a.n);
+        q.intensity = static_cast<float>(a.intensity / a.n);
+        q.SetTimeNs(a.t / a.n);
+        out.push_back(q);
+    }
+    cloud.swap(out);
 }
 
-void GP_LIO::PredictNode(const VecN& xk, VecN& xn, MatN& F, MatN& GQGt) const {
+void GP_LIO::Init() {
+    dt_s = NS_TO_S(static_cast<double>(param->dt_ns));
+    if (param->ba_enable_) {
+        lba = std::make_unique<LocalBA>(param->lba);
+        LOG(INFO) << "voxel map + LiDAR-only local BA: voxel " << param->lba.voxel_size << " window "
+                  << param->lba.win_size << " frame " << param->lba.frame_dt << " s";
+    } else {
+        octo_map = std::make_unique<OctoMap>(param->octo_map);
+        LOG(INFO) << "CTE-MLO map: root voxel " << param->octo_map.root_voxel << " layers " << param->octo_map.max_layer
+                  << " match within " << param->octo_map.max_dist << " m";
+    }
+}
+
+void GP_LIO::PredictNode(const Vec21& xk, Vec21& xn, Mat21& F, Mat21& GQGt) const {
     const double d = dt_s;
-    const Eigen::Matrix3d phi3 = (Eigen::Matrix3d() << 1, d, 0.5 * d * d, 0, 1, d, 0, 0, 1).finished();
-    const double d2 = d * d, d3 = d2 * d;
-    Eigen::Matrix3d q3;  // eq. (6): WNOJ, Q3(d) per unit PSD
-    q3 << d3 * d2 / 20.0, d2 * d2 / 8.0, d3 / 6.0, d2 * d2 / 8.0, d3 / 3.0, d2 / 2.0, d3 / 6.0, d2 / 2.0, d;
-    F.setZero();
-    MatN G = MatN::Identity();
-    MatN Q = MatN::Zero();
-
-    // attitude, local WNOJ on the new window: gamma(t_k) = (0, omega_k, alpha_k), gamma(t_k+1) = F3 gamma(t_k) +
-    // eta, then the node from gamma (GPTR eq. 20); F = d node / d (omega_k, alpha_k), G = d node / d eta
-    const Vec3 w = xk.segment<3>(kW), al = xk.segment<3>(kAl);
-    Vec9 gamma;
-    gamma << d * w + 0.5 * d2 * al, w + d * al, al;
-    Mat9 Jg;
+    const Vec3 w = xk.segment<3>(kW);
+    const Vec3 th = d * w;
+    // eq. (56): the means
     xn = xk;
-    xn.segment<9>(kPhi) = RotLocalToNode(gamma, &Jg);
-    Eigen::Matrix<double, 9, 6> Fg = Eigen::Matrix<double, 9, 6>::Zero();
-    for (int i = 0; i < 3; ++i)
-        for (int j = 1; j < 3; ++j) Fg.block<3, 3>(3 * i, 3 * (j - 1)) = phi3(i, j) * Mat3::Identity();
-    F.block<9, 6>(kPhi, kW) = Jg * Fg;
-    G.block<9, 9>(kPhi, kPhi) = Jg;
-    for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j) Q.block<3, 3>(kPhi + 3 * i, kPhi + 3 * j) = q3(i, j) * param->qc_rot * Mat3::Identity();
-
-    // position WNOJ, eq. (5), (6)
+    xn.segment<3>(kPhi) = th;
+    xn.segment<3>(kW) = w;
     const Vec3 p = xk.segment<3>(kP), v = xk.segment<3>(kV), a = xk.segment<3>(kA);
-    xn.segment<3>(kP) = p + d * v + 0.5 * d2 * a;
+    xn.segment<3>(kP) = p + d * v + 0.5 * d * d * a;
     xn.segment<3>(kV) = v + d * a;
     xn.segment<3>(kA) = a;
+    // eq. (57)
+    F.setZero();
+    F.block<3, 3>(kPhi, kW) = d * Mat3::Identity();
+    F.block<3, 3>(kW, kW).setIdentity();
+    Eigen::Matrix3d phi_p;
+    phi_p << 1, d, 0.5 * d * d, 0, 1, d, 0, 0, 1;
     for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j) {
-            F.block<3, 3>(kP + 3 * i, kP + 3 * j) = phi3(i, j) * Mat3::Identity();
-            Q.block<3, 3>(kP + 3 * i, kP + 3 * j) = q3(i, j) * param->qc_pos * Mat3::Identity();
-        }
-    // biases, eq. (11)
+        for (int j = 0; j < 3; ++j) F.block<3, 3>(kP + 3 * i, kP + 3 * j) = phi_p(i, j) * Mat3::Identity();
     F.block<6, 6>(kBg, kBg).setIdentity();
-    Q.block<3, 3>(kBg, kBg) = d * param->qc_bg * Mat3::Identity();
+
+    Mat21 G = Mat21::Identity();
+    G.block<3, 3>(kW, kPhi) = E(th, w);
+    G.block<3, 3>(kW, kW) = Jr(th);
+
+    Mat21 Q = Mat21::Zero();
+    Eigen::Matrix2d qr;  // eq. (10)
+    qr << d * d * d / 3.0, d * d / 2.0, d * d / 2.0, d;
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 2; ++j) Q.block<3, 3>(3 * i, 3 * j) = qr(i, j) * param->qc_rot * Mat3::Identity();
+    Eigen::Matrix3d qp;  // eq. (6)
+    const double d2 = d * d, d3 = d2 * d;
+    qp << d3 * d2 / 20.0, d2 * d2 / 8.0, d3 / 6.0, d2 * d2 / 8.0, d3 / 3.0, d2 / 2.0, d3 / 6.0, d2 / 2.0, d;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) Q.block<3, 3>(kP + 3 * i, kP + 3 * j) = qp(i, j) * param->qc_pos * Mat3::Identity();
+    Q.block<3, 3>(kBg, kBg) = d * param->qc_bg * Mat3::Identity();  // eq. (11)
     Q.block<3, 3>(kBa, kBa) = d * param->qc_ba * Mat3::Identity();
     GQGt = G * Q * G.transpose();
 }
 
 void GP_LIO::InitState(const Eigen::Quaterniond& R0, int64_t t0_ns, const Vec3& bg0) {
     anchor_ = R0.normalized();
-    VecN x0 = VecN::Zero();
+    Vec21 x0 = Vec21::Zero();
     x0.segment<3>(kBg) = bg0;
-    MatN P0 = MatN::Zero();
+    Mat21 P0 = Mat21::Zero();
     P0.block<3, 3>(kPhi, kPhi).diagonal().setConstant(param->P0_rot);
     P0.block<3, 3>(kW, kW).diagonal().setConstant(param->P0_omega);
-    P0.block<3, 3>(kAl, kAl).diagonal().setConstant(param->P0_alpha);
     P0.block<3, 3>(kP, kP).diagonal().setConstant(param->P0_pos);
     P0.block<3, 3>(kV, kV).diagonal().setConstant(param->P0_vel);
     P0.block<3, 3>(kA, kA).diagonal().setConstant(param->P0_acc);
     P0.block<3, 3>(kBg, kBg) = param->cov_bg.asDiagonal();
     P0.block<3, 3>(kBa, kBa) = param->cov_ba.asDiagonal();
-    VecN x1;
-    MatN F, GQGt;
+    Vec21 x1;
+    Mat21 F, GQGt;
     PredictNode(x0, x1, F, GQGt);
     x << x0, x1;
     P.topLeftCorner<NX, NX>() = P0;
@@ -265,10 +259,10 @@ void GP_LIO::InitState(const Eigen::Quaterniond& R0, int64_t t0_ns, const Vec3& 
 void GP_LIO::Shift() {
     // Section 8.5: freeze the anchor at node k-1, drop node k-1, predict node k+1
     anchor_ = (anchor_ * Eigen::Quaterniond(Exp(x.segment<3>(kPhi)))).normalized();
-    const VecN xk = x.tail<NX>();
-    const MatN Pkk = P.bottomRightCorner<NX, NX>();
-    VecN xn;
-    MatN F, GQGt;
+    const Vec21 xk = x.tail<NX>();
+    const Mat21 Pkk = P.bottomRightCorner<NX, NX>();
+    Vec21 xn;
+    Mat21 F, GQGt;
     PredictNode(xk, xn, F, GQGt);
     x << xk, xn;
     P.topLeftCorner<NX, NX>() = Pkk;
@@ -295,23 +289,15 @@ Coeff GP_LIO::MakeCoeff(int64_t t_ns) const {
     return Coeff(alpha, dt_s);
 }
 
-EndRot GP_LIO::EndRotOf(const VecW& xs, bool jacobian) const {
-    return MakeEndRot(xs.segment<3>(NX + kPhi), xs.segment<3>(NX + kW), xs.segment<3>(NX + kAl), jacobian);
-}
-
-void GP_LIO::Interpolate(const Coeff& c, const VecW& xs, Interp& out, bool jacobian, const EndRot* er) const {
-    EndRot own;
-    if (!er) {
-        own = EndRotOf(xs, jacobian);
-        er = &own;
-    }
-    CHECK(!jacobian || er->jacobian);
-    const Vec3 phi0 = xs.segment<3>(kPhi), w0 = xs.segment<3>(kW), al0 = xs.segment<3>(kAl);
-    const Vec3 phi1 = xs.segment<3>(NX + kPhi);
+void GP_LIO::Interpolate(const Coeff& c, const Vec42& xs, Interp& out, bool jacobian) const {
+    const Vec3 phi0 = xs.segment<3>(kPhi), w0 = xs.segment<3>(kW);
+    const Vec3 phi1 = xs.segment<3>(NX + kPhi), w1 = xs.segment<3>(NX + kW);
     const Mat3 R0 = anchor_.toRotationMatrix() * Exp(phi0);
-    // local WNOJ bridge, gamma(t_k-1) = (0, omega_k-1, alpha_k-1), gamma(t_k) = (phi_k, theta_dot_k, theta_ddot_k)
-    out.theta = c.lp[1] * w0 + c.lp[2] * al0 + c.pp[0] * phi1 + c.pp[1] * er->thd + c.pp[2] * er->thdd;
-    out.theta_dot = c.lpd[1] * w0 + c.lpd[2] * al0 + c.ppd[0] * phi1 + c.ppd[1] * er->thd + c.ppd[2] * er->thdd;
+    const Mat3 Jinv1 = JrInv(phi1);
+    const Vec3 u1 = Jinv1 * w1;
+    // eq. (50), (51)
+    out.theta = c.lr2 * w0 + c.pr1 * phi1 + c.pr2 * u1;
+    out.theta_dot = c.lr2d * w0 + c.pr1d * phi1 + c.pr2d * u1;
     out.R = R0 * Exp(out.theta);
     const Mat3 Jth = Jr(out.theta);
     out.omega = Jth * out.theta_dot;
@@ -327,20 +313,18 @@ void GP_LIO::Interpolate(const Coeff& c, const VecW& xs, Interp& out, bool jacob
     out.ba = (1.0 - c.alpha) * xs.segment<3>(kBa) + c.alpha * xs.segment<3>(NX + kBa);
     if (!jacobian) return;
 
-    // d theta(tau), d theta_dot(tau) w.r.t. the window state (GPTR App. B with the anchor parameterisation)
-    const Mat3 I3 = Mat3::Identity();
+    // eq. (52), (53)
+    const Mat3 D1 = D(phi1, w1);
+    const Mat3 M = c.pr1 * Mat3::Identity() + c.pr2 * D1;
+    const Mat3 Md = c.pr1d * Mat3::Identity() + c.pr2d * D1;
     out.K.setZero();
     out.Kd.setZero();
-    out.K.block<3, 3>(0, kW) = c.lp[1] * I3;
-    out.K.block<3, 3>(0, kAl) = c.lp[2] * I3;
-    out.K.block<3, 3>(0, NX + kPhi) = c.pp[0] * I3 + c.pp[1] * er->D1 + c.pp[2] * er->Fphi;
-    out.K.block<3, 3>(0, NX + kW) = c.pp[1] * er->Jinv + c.pp[2] * er->Fomega;
-    out.K.block<3, 3>(0, NX + kAl) = c.pp[2] * er->Jinv;
-    out.Kd.block<3, 3>(0, kW) = c.lpd[1] * I3;
-    out.Kd.block<3, 3>(0, kAl) = c.lpd[2] * I3;
-    out.Kd.block<3, 3>(0, NX + kPhi) = c.ppd[0] * I3 + c.ppd[1] * er->D1 + c.ppd[2] * er->Fphi;
-    out.Kd.block<3, 3>(0, NX + kW) = c.ppd[1] * er->Jinv + c.ppd[2] * er->Fomega;
-    out.Kd.block<3, 3>(0, NX + kAl) = c.ppd[2] * er->Jinv;
+    out.K.block<3, 3>(0, kW) = c.lr2 * Mat3::Identity();
+    out.Kd.block<3, 3>(0, kW) = c.lr2d * Mat3::Identity();
+    out.K.block<3, 3>(0, NX + kW) = c.pr2 * Jinv1;
+    out.Kd.block<3, 3>(0, NX + kW) = c.pr2d * Jinv1;
+    out.K.block<3, 3>(0, NX + kPhi) = M;
+    out.Kd.block<3, 3>(0, NX + kPhi) = Md;
     out.S.noalias() = Jth * out.K;
     out.S.block<3, 3>(0, kPhi) += Exp(-out.theta) * Jr(phi0);
     // eq. (27)
@@ -356,6 +340,7 @@ void GP_LIO::Interpolate(const Coeff& c, const VecW& xs, Interp& out, bool jacob
 
 void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
     Timer timer;
+    if (param->ds_window_voxel > 0) VoxelCentroid(*measures.lidar_, param->ds_window_voxel);
     // points into the body (IMU) frame
     PointCloud::Ptr points_body(new PointCloud);
     pcl::transformPointCloud(*measures.lidar_, *points_body, param->extrin_il_.Mat4d(), true);
@@ -382,12 +367,11 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
     IterativeUpdate();
     // the registered points, with the updated window
     const int num_pt = static_cast<int>(pt_meas.size());
-    const EndRot er = EndRotOf(x, false);
 #pragma omp parallel for num_threads(param->num_threads) if (num_pt > kMinParallelPoints)
     for (int i = 0; i < num_pt; ++i) {
         GpPointData& pt = pt_meas[i];
         Interp it;
-        Interpolate(pt.coeff, x, it, false, &er);
+        Interpolate(pt.coeff, it, false);
         pt.point_world = it.R * pt.point_body + it.p;
         pt.world_cov = it.R * pt.body_cov * it.R.transpose();
     }
@@ -404,6 +388,14 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
 }
 
 void GP_LIO::UpdateLocalBA() {
+    if (!param->ba_enable_) {
+        // CTE-MLO: every window's points, registered with the updated window, go into the map
+        std::vector<Vec3> pw;
+        pw.reserve(pt_meas.size());
+        for (const GpPointData& pt : pt_meas) pw.push_back(pt.point_world);
+        octo_map->Insert(pw);
+        return;
+    }
     for (const GpPointData& pt : pt_meas) lba_points_.push_back(LbaPoint{pt.point_world, pt.world_cov});
     if (t_cur_ns - lba_last_cut_ns_ < S_TO_NS(param->lba.frame_dt)) return;
     lba_last_cut_ns_ = t_cur_ns;
@@ -456,7 +448,7 @@ void GP_LIO::AlignToBA(const LbaState& ba) {
     S.diagonal() += r_var;
     const Eigen::Matrix<double, NY, 6> K = PHt * S.inverse();
     x += K * y;
-    const MatW IKH = MatW::Identity() - K * H;
+    const Mat42 IKH = Mat42::Identity() - K * H;
     P = IKH * P * IKH.transpose() + K * r_var.asDiagonal() * K.transpose();  // Joseph form
     P = 0.5 * (P + P.transpose()).eval();
 
@@ -466,20 +458,31 @@ void GP_LIO::AlignToBA(const LbaState& ba) {
             << std::sqrt(S(0, 0) - r_var(0)) << " m " << std::sqrt(S(3, 3) - r_var(3)) << " rad";
 }
 
-int GP_LIO::Match(const MatW& P_prior, bool first) {
+int GP_LIO::Match(const Mat42& P_prior, bool first) {
     const int num_pt = static_cast<int>(pt_meas.size());
-    const EndRot er = EndRotOf(x, first);
 #pragma omp parallel for num_threads(param->num_threads) schedule(dynamic) if (num_pt > kMinParallelPoints)
     for (int i = 0; i < num_pt; i++) {
         GpPointData& pt = pt_meas[i];
         pt.if_valid = false;
         Interp it;
-        Interpolate(pt.coeff, x, it, first, &er);
+        Interpolate(pt.coeff, it, first);
         pt.point_world = it.R * pt.point_body + it.p;
+        if (!param->ba_enable_) {
+            // CTE-MLO's map: the closest plane of the voxel within octo_map.max_dist, one weight for every match
+            Vec3 n;
+            double d, dist;
+            if (octo_map->Query(pt.point_world, &n, &d, &dist)) {
+                pt.if_valid = true;
+                pt.ppl_normal = n;
+                pt.ppl_d = d;
+                pt.r_var = param->w_pt;
+            }
+            continue;
+        }
         if (first) {
             // Voxel-SLAM's var_world: the state's uncertainty of this world point, J P J^T with J = d(point_world)/dx
             // (the LiDAR row of eq. 29 without the normal), once per window at the prior
-            Mat3xW J = -it.R * Skew(pt.point_body) * it.S;
+            Mat3x42 J = -it.R * Skew(pt.point_body) * it.S;
             J += it.P;
             pt.state_cov = J * P_prior * J.transpose();
         }
@@ -503,9 +506,9 @@ int GP_LIO::Match(const MatW& P_prior, bool first) {
     return eff;
 }
 
-void GP_LIO::PrepLiDAR(GpPointData& pt, const EndRot& er) const {
+void GP_LIO::PrepLiDAR(GpPointData& pt) const {
     Interp it;
-    Interpolate(pt.coeff, x, it, true, &er);
+    Interpolate(pt.coeff, it, true);
     const Vec3 pw = it.R * pt.point_body + it.p;
     pt.z = pt.ppl_normal.dot(pw) + pt.ppl_d;
     // eq. (29)
@@ -513,9 +516,9 @@ void GP_LIO::PrepLiDAR(GpPointData& pt, const EndRot& er) const {
     pt.H.noalias() += pt.ppl_normal.transpose() * it.P;
 }
 
-void GP_LIO::PrepIMU(GpImuData& imu, const MatW& P_prior, const EndRot& er) const {
+void GP_LIO::PrepIMU(GpImuData& imu, const Mat42& P_prior) const {
     Interp it;
-    Interpolate(imu.coeff, x, it, true, &er);
+    Interpolate(imu.coeff, it, true);
     const Mat3 RT = it.R.transpose();
     const Vec3 f = RT * (it.a + gravity);
     // eq. (30)-(32)
@@ -541,20 +544,19 @@ void GP_LIO::PrepIMU(GpImuData& imu, const MatW& P_prior, const EndRot& er) cons
     }
 }
 
-int GP_LIO::BuildSystem(const MatW& P_prior, MatW& N, VecW& b) {
+int GP_LIO::BuildSystem(const Mat42& P_prior, Mat42& N, Vec42& b) {
     const int num_pt = static_cast<int>(pt_meas.size());
-    const EndRot er = EndRotOf(x, true);
 #pragma omp parallel for num_threads(param->num_threads) schedule(dynamic) if (num_pt > kMinParallelPoints)
     for (int i = 0; i < num_pt; i++) {
         GpPointData& pt = pt_meas[i];
         if (!pt.if_valid) continue;
-        PrepLiDAR(pt, er);
+        PrepLiDAR(pt);
         // a residual above max_residual is dropped unless the prior already pins the point better than one
         // measurement does (H P H^T < its variance)
         const double hph = pt.H * P_prior * pt.H.transpose();
         pt.if_used = std::abs(pt.z) < param->max_residual || hph < pt.r_var;
     }
-    for (GpImuData& imu : imu_meas) PrepIMU(imu, P_prior, er);
+    for (GpImuData& imu : imu_meas) PrepIMU(imu, P_prior);
 
     int num_used = 0;
     for (const GpPointData& pt : pt_meas) num_used += pt.if_valid && pt.if_used;
@@ -583,8 +585,8 @@ int GP_LIO::BuildSystem(const MatW& P_prior, MatW& N, VecW& b) {
 }
 
 void GP_LIO::IterativeUpdate() {
-    const VecW x_prior = x;
-    const MatW P_prior = P;
+    const Vec42 x_prior = x;
+    const Mat42 P_prior = P;
     // Gauss-Newton on the MAP of y_k: every iteration re-associates and re-linearises at the current estimate, until
     // the step in attitude and position falls below kIterEps (rad, m). RESPLE's schedule (re-associate only after a
     // 0.1 step converged) drifted 13-33 m at rest at 100 Hz; freezing the association after two iterations lost on
@@ -593,17 +595,17 @@ void GP_LIO::IterativeUpdate() {
     constexpr double kIterEps = 1e-3;
     Timer timer;
     int num_eff = 0, num_used = 0, iter = 0;
-    MatW N;
-    VecW b;
-    const MatW I = MatW::Identity();
-    Eigen::PartialPivLU<MatW> lu;
+    Mat42 N;
+    Vec42 b;
+    const Mat42 I = Mat42::Identity();
+    Eigen::PartialPivLU<Mat42> lu;
     for (iter = 1; iter <= kMaxIter; ++iter) {
         num_eff = Match(P_prior, iter == 1);
         num_used = BuildSystem(P_prior, N, b);
         // the step of eq. (54) without inverting the prior, (P^-1 + N)^-1 = (I + P N)^-1 P:
         //   delta = -(I + P N)^-1 (e + P b),  e = x - x_prior
         lu.compute(I + P_prior * N);
-        const VecW delta = -lu.solve((x - x_prior) + P_prior * b);
+        const Vec42 delta = -lu.solve((x - x_prior) + P_prior * b);
         x += delta;
         double n2 = 0.0;
         for (int m = 0; m < 2; ++m) {

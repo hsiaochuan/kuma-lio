@@ -26,6 +26,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include "common_lib.h"
+#include "octo_map.h"
 #include "local_ba.h"
 #include "pointcloud_preprocess.h"
 #include "pose3.h"
@@ -48,6 +49,7 @@ class GpParam {
     std::string lidar_topic_;
     std::string imu_topic_;
     bool imu_enable_;  // false: LiDAR-only, the IMU topic is not read and no IMU factor enters the update
+    bool ba_enable_;   // true: the LocalBA voxel map with its LiDAR-only BA (`lba:`); false: CTE-MLO's map (`octo_map:`)
     bool acc_ratio_;
     double lidar_time_offset_;
 
@@ -62,18 +64,18 @@ class GpParam {
 
     // the GP filter
     int64_t dt_ns;         // node spacing, 1 / node_hz [s]
-    double ds_scan_voxel;  // per-scan uniform-sampling leaf [m]
+    double ds_scan_voxel;  // per-scan uniform-sampling leaf [m], 0: off
+    double ds_window_voxel;  // per-window voxel-grid leaf, the centroid per voxel (CTE-MLO's VoxelGrid) [m], 0: off
     double w_pt;           // constant part of the point-to-plane variance (Voxel-SLAM's 0.0005) [m^2]
     double max_residual;   // a matched point is used when |z| < max_residual or H P H^T < its variance [m]
     double imu_acc_chi2;   // gate on the accelerometer's Mahalanobis distance^2 (3 dof)
     double qc_pos;         // PSD of the jerk (WNOJ position prior) [m^2/s^5]
-    double qc_rot;         // PSD of the angular jerk (local WNOJ attitude prior, GPTR) [rad^2/s^5]
+    double qc_rot;         // PSD of the angular acceleration (local WNOA attitude prior) [rad^2/s^3]
     double qc_bg;          // PSD of the gyroscope bias random walk [rad^2/s^3]
     double qc_ba;          // PSD of the accelerometer bias random walk [m^2/s^5]
     // prior variances of the first node
     double P0_rot;
     double P0_omega;
-    double P0_alpha;
     double P0_pos;
     double P0_vel;
     double P0_acc;
@@ -86,6 +88,8 @@ class GpParam {
     // the local map: the adaptive voxel map of a LiDAR-only sliding-window BA (src/local_ba.h), one frame per
     // lba.frame_dt; after every BA the newest frame's pose is an observation of the end node (one Kalman update)
     LbaParam lba;
+    // ba_enable false: the map of CTE-MLO; every window's registered points go in, matches get the weight w_pt
+    OctoMapParam octo_map;
     bool lba_optimize;  // false: the voxel map only, no BA and no BA observation (AlignToBA)
     double fb_std_pos;  // [m] sigma of the BA position observation
     double fb_std_ort;  // [rad] sigma of the BA attitude observation
@@ -106,6 +110,7 @@ class GpParam {
             lidar_topic_ = GpKey<std::string>(common, "lid_topic");
             imu_topic_ = GpKey<std::string>(common, "imu_topic");
             imu_enable_ = GpKey<bool>(common, "imu_enable");
+            ba_enable_ = GpKey<bool>(common, "ba_enable");
             acc_ratio_ = GpKey<bool>(common, "acc_ratio");
             lidar_time_offset_ = GpKey<double>(common, "lidar_time_offset");
 
@@ -122,6 +127,7 @@ class GpParam {
             const YAML::Node g = yaml["gp"];
             dt_ns = S_TO_NS(1.0 / GpKey<double>(g, "node_hz"));
             ds_scan_voxel = GpKey<double>(g, "ds_scan_voxel");
+            ds_window_voxel = GpKey<double>(g, "ds_window_voxel");
             w_pt = GpKey<double>(g, "w_pt");
             max_residual = GpKey<double>(g, "max_residual");
             imu_acc_chi2 = GpKey<double>(g, "imu_acc_chi2");
@@ -131,7 +137,6 @@ class GpParam {
             qc_ba = GpKey<double>(g, "qc_ba");
             P0_rot = GpKey<double>(g, "P0_rot");
             P0_omega = GpKey<double>(g, "P0_omega");
-            P0_alpha = GpKey<double>(g, "P0_alpha");
             P0_pos = GpKey<double>(g, "P0_pos");
             P0_vel = GpKey<double>(g, "P0_vel");
             P0_acc = GpKey<double>(g, "P0_acc");
@@ -139,6 +144,15 @@ class GpParam {
             cov_ba = GpVec3(g, "cov_ba");
             cov_acc = GpVec3(g, "cov_acc");
             cov_gyro = GpVec3(g, "cov_gyro");
+
+            const YAML::Node cm = yaml["octo_map"];
+            octo_map.root_voxel = GpKey<double>(cm, "root_voxel");
+            octo_map.max_layer = GpKey<int>(cm, "max_layer");
+            octo_map.min_points = GpKey<int>(cm, "min_points");
+            octo_map.planar_ratio = GpKey<double>(cm, "planar_ratio");
+            octo_map.planar_eig = GpKey<double>(cm, "planar_eig");
+            octo_map.max_dist = GpKey<double>(cm, "max_dist");
+            octo_map.num_threads = num_threads;
 
             const YAML::Node b = yaml["lba"];
             lba.win_size = GpKey<int>(b, "win_size");

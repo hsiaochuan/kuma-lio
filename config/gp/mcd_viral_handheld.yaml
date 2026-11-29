@@ -2,6 +2,7 @@ common:
   lid_topic: "/livox/lidar"
   imu_topic: "/vn200/imu"
   imu_enable: true  # false: LiDAR-only (no IMU factors, start at identity attitude), needs gp.qc_pos 10 + qc_rot 1 (1e4 spins in the first window; 100/10 diverges on tuhh_night_09)
+  ba_enable: true  # true: LocalBA voxel map + LiDAR-only BA (lba:); false: CTE-MLO's local map (octo_map:), no BA
   acc_ratio: false
   lidar_time_offset: 0
 
@@ -20,18 +21,18 @@ bag_save_en: false
 gp:
   node_hz: 50           # GP node spacing 1 / node_hz, one window per IEKF update; 100 runs too with qc_rot 1e3 (8 MCD bags: 50 Hz sum 6.9, 100 Hz 10.0 with td02 4.0)
   ds_scan_voxel: 0.2
+  ds_window_voxel: 0.0  # per-window voxel-grid centroid leaf [m] (CTE-MLO's VoxelGrid), 0: off
   w_pt: 0.005  # constant part of the point-to-plane variance (plus the plane's and the point's own) [m^2]; 8 MCD bags: 0.005 sum 4.71, 0.003 / 0.01 / 0.02 worse
   max_residual: 0.5    # a matched point is used when |point-to-plane| < this or the prior pins it (H P H^T < w_pt) [m]
   imu_acc_chi2: 11.345  # accelerometer chi-square gate, 3 dof (11.345 = 99%)
-  # motion priors (the only motion hyperparameters): PSDs of jerk and angular jerk, bias random walks
+  # motion priors (the only motion hyperparameters): PSDs of jerk and angular acceleration, bias random walks
   qc_pos: 10000.0  # [m^2/s^5]
-  qc_rot: 1.0e6  # [rad^2/s^5] angular jerk PSD (WNOJ attitude, the node carries the angular acceleration). tn09/nd02/nn13: 1e3 .457/.151/diverge, 1e4 .474/.153/2.54, 1e5 .426/.155/.672, 1e6 .447/.144/.487, 1e7 NaN
+  qc_rot: 10000.0  # [rad^2/s^3]; 50 Hz: 1e4 sum 6.9, 1e3 9.0 (8 MCD bags). 100 Hz needs 1e3: at 1e4 the node rates follow the LiDAR noise (3x jitter) and the map blurs
   qc_bg: 0.0      # RESPLE has no bias random walk
   qc_ba: 0.0
   # prior of the first node (start at rest, attitude from gravity)
   P0_rot: 2.0e-6
   P0_omega: 1.0e-2
-  P0_alpha: 1.0
   P0_pos: 2.0e-6
   P0_vel: 1.0e-2
   P0_acc: 1.0
@@ -61,3 +62,11 @@ lba:
   optimize: true       # false: the voxel map only (no BA, no BA observation)
   fb_std_pos: 0.01     # [m] BA position observation
   fb_std_ort: 0.01     # [rad] BA attitude observation; 0.002 pins the LiDAR-only BA's tilt over the IMU's (kth_day_06 z drift)
+# ba_enable false: the local map of CTE-MLO (src/octo_map.h), values of its MCD config
+octo_map:
+  root_voxel: 1.5      # [m] root_surf_voxel_size
+  max_layer: 2
+  min_points: 5
+  planar_ratio: 6.0    # plane when lambda_1 / lambda_0 >= this ...
+  planar_eig: 0.05     # ... or lambda_0 < this [m^2]
+  max_dist: 0.5        # [m] point-to-plane distance of a match

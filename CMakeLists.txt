@@ -141,6 +141,7 @@ add_executable(run_gp
         src/gp_mapping.cc
         src/gp_lio.cpp
         src/local_ba.cpp
+        src/octo_map.cpp
         src/pointcloud_preprocess.cc
         src/pose3.cpp
         src/stamp_pose.cpp
