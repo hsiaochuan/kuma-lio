@@ -22,8 +22,7 @@
 
 #include "gp_lio.h"
 
-#include <unordered_map>
-
+#include <unordered_set>
 namespace kuma_lio {
 namespace gp {
 
@@ -138,41 +137,20 @@ Coeff::Coeff(double a, double d) : alpha(a) {
 
 using namespace gp;
 
-void VoxelCentroid(PointCloud& cloud, double leaf) {
-    struct Acc {
-        double x = 0, y = 0, z = 0, intensity = 0;
-        int64_t t = 0;
-        int n = 0;
-    };
-    std::unordered_map<VOXEL_LOCATION, int> index;
-    std::vector<Acc> acc;
-    acc.reserve(cloud.size());
+void UniformSample(PointCloud& cloud, double leaf) {
+    std::unordered_set<VOXEL_LOCATION> occupied;
+
+    PointCloud out;
+    out.reserve(cloud.size());
+
     for (const Point& p : cloud.points) {
         const VOXEL_LOCATION loc(Vec3(p.x, p.y, p.z), leaf);
-        auto it = index.find(loc);
-        if (it == index.end()) {
-            it = index.emplace(loc, static_cast<int>(acc.size())).first;
-            acc.emplace_back();
+
+        if (occupied.insert(loc).second) {
+            out.push_back(p);
         }
-        Acc& a = acc[it->second];
-        a.x += p.x;
-        a.y += p.y;
-        a.z += p.z;
-        a.intensity += p.intensity;
-        a.t += p.GetTimeNs();
-        a.n++;
     }
-    PointCloud out;
-    out.reserve(acc.size());
-    for (const Acc& a : acc) {
-        Point q{};
-        q.x = static_cast<float>(a.x / a.n);
-        q.y = static_cast<float>(a.y / a.n);
-        q.z = static_cast<float>(a.z / a.n);
-        q.intensity = static_cast<float>(a.intensity / a.n);
-        q.SetTimeNs(a.t / a.n);
-        out.push_back(q);
-    }
+
     cloud.swap(out);
 }
 
@@ -340,7 +318,9 @@ void GP_LIO::Interpolate(const Coeff& c, const Vec42& xs, Interp& out, bool jaco
 
 void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
     Timer timer;
-    if (param->ds_window_voxel > 0) VoxelCentroid(*measures.lidar_, param->ds_window_voxel);
+    if (param->ds_window_voxel > 0) {
+        UniformSample(*measures.lidar_, param->ds_window_voxel);
+    }
     // points into the body (IMU) frame
     PointCloud::Ptr points_body(new PointCloud);
     pcl::transformPointCloud(*measures.lidar_, *points_body, param->extrin_il_.Mat4d(), true);

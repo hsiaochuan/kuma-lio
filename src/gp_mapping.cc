@@ -94,40 +94,8 @@ void GpMapping::AddScanToBuffer(const PointCloud::Ptr& scan) {
 
 void GpMapping::PushScan(const PointCloud::Ptr& scan) {
     if (!scan) return;
-    if (param->ds_scan_voxel > 0) DownsampleScan(scan);
     std::lock_guard<std::mutex> lock(mtx_buffer_);
     AddScanToBuffer(scan);
-}
-
-void GpMapping::DownsampleScan(const PointCloud::Ptr& scan) const {
-    // Uniform sampling of the whole scan (lidar frame): per voxel the raw return nearest to the voxel centre is kept,
-    // with its own position, time and intensity (no averaging). Per scan, not per node window.
-    if (scan->empty()) return;
-    const double leaf = param->ds_scan_voxel;
-    struct Cell {
-        int idx;
-        double d2;  // squared distance of point idx to the voxel centre
-    };
-    std::unordered_map<VOXEL_LOCATION, Cell> cells;
-    std::vector<VOXEL_LOCATION> order;  // first-seen order, so the result does not depend on the hash
-    for (int i = 0; i < static_cast<int>(scan->size()); ++i) {
-        const Vec3 p = scan->points[i].getVector3fMap().cast<double>();
-        const VOXEL_LOCATION key(p, leaf);
-        const Vec3 centre = (Vec3(key.x, key.y, key.z) + Vec3::Constant(0.5)) * leaf;
-        const double d2 = (p - centre).squaredNorm();
-        auto it = cells.find(key);
-        if (it == cells.end()) {
-            cells.emplace(key, Cell{i, d2});
-            order.push_back(key);
-        } else if (d2 < it->second.d2) {
-            it->second = Cell{i, d2};
-        }
-    }
-    PointCloud::Ptr out(new PointCloud);
-    out->reserve(order.size());
-    for (const VOXEL_LOCATION& key : order) out->push_back(scan->points[cells[key].idx]);
-    scan->swap(*out);
-    SortByTime(scan);
 }
 
 PointCloud::Ptr GpMapping::ScanFromPCL(const sensor_msgs::PointCloud2::ConstPtr& msg) const {
@@ -240,7 +208,7 @@ void GpMapping::Run() {
             LOG(WARNING) << "only " << init_points->size() << " points for map init, waiting";
             return;
         }
-        if (param->ds_window_voxel > 0) VoxelCentroid(*init_points, param->ds_window_voxel);
+        if (param->ds_window_voxel > 0) UniformSample(*init_points, param->ds_window_voxel);
         PointCloud::Ptr init_points_world(new PointCloud);
         Pose3 world_from_lidar(q0_, Vec3::Zero());
         world_from_lidar = world_from_lidar * param->extrin_il_;

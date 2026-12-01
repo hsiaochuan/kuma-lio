@@ -119,7 +119,7 @@ struct GpImuData {
 
 // PCL VoxelGrid as CTE-MLO applies it to every window: one point per voxel of the floor(p / leaf) grid, the mean
 // of its points' position, intensity and time
-void VoxelCentroid(PointCloud& cloud, double leaf);
+void UniformSample(PointCloud& cloud, double leaf);
 
 class GP_LIO {
    public:
