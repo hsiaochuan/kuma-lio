@@ -47,13 +47,29 @@ struct OctoMapParam {
     int num_threads = 4;
 };
 
+struct OctoPoint {
+    Vec3 p = Vec3::Zero();
+    Mat3 var = Mat3::Zero();
+    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+};
+
+struct OctoPlaneHit {
+    Vec3 center = Vec3::Zero();
+    Vec3 normal = Vec3::Zero();
+    double d = 0.0;
+    double signed_dist = 0.0;
+    double plane_sigma = 0.0;  // variance contributed by the uncertain plane
+    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+};
+
 class OctoMap {
    public:
     explicit OctoMap(const OctoMapParam& param);
     // world points into the map; the touched root voxels are refit
-    void Insert(const std::vector<Vec3>& points);
-    // the plane closest to p (normal . x + d = 0), with dist = normal . p + d
-    bool Query(const Vec3& p, Vec3* normal, double* d, double* dist) const;
+    void Insert(const std::vector<OctoPoint>& points);
+    // The plane closest to p (normal . x + d = 0), including its
+    // point-dependent uncertainty J_(n,q) Sigma_(n,q) J_(n,q)^T.
+    bool Query(const Vec3& p, OctoPlaneHit* hit) const;
     size_t NumRoots() const { return map_.size(); }
 
    private:
@@ -64,11 +80,13 @@ class OctoMap {
         double quarter = 0.0;        // a quarter of its edge
         Vec3 sum = Vec3::Zero();
         Mat3 sum_ppt = Mat3::Zero();
+        Eigen::Matrix<double, 9, 9> point_cov = Eigen::Matrix<double, 9, 9>::Zero();
         int n = 0;                   // points absorbed into sum, sum_ppt
-        std::vector<Vec3> points;   // inserted, not yet absorbed
+        std::vector<OctoPoint> points;  // inserted, not yet absorbed
     };
     struct Plane {
         Vec3 center, normal;
+        Eigen::Matrix<double, 6, 6> var = Eigen::Matrix<double, 6, 6>::Zero();  // (normal, center)
     };
     struct Root {
         explicit Root(int max_layer);
@@ -80,7 +98,7 @@ class OctoMap {
         bool touched = false;
     };
     void RefitRoot(Root* root) const;
-    bool MatchRoot(const VOXEL_LOCATION& loc, const Vec3& p, Vec3* normal, double* d, double* dist) const;
+    bool MatchRoot(const VOXEL_LOCATION& loc, const Vec3& p, OctoPlaneHit* hit) const;
 
     OctoMapParam param_;
     std::unordered_map<VOXEL_LOCATION, std::unique_ptr<Root>> map_;

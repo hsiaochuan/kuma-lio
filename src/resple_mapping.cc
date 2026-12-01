@@ -155,6 +155,9 @@ PointCloud::Ptr RespleMapping::ScanFromPCL(const sensor_msgs::PointCloud2::Const
         case LidarType::HESAI:
             scan = preprocess_->HesaiHandler(msg, S_TO_NS(timestamp));
             break;
+        case LidarType::ROBOSENSE:
+            scan = preprocess_->RobosenseHandler(msg, S_TO_NS(timestamp));
+            break;
         case LidarType::VELODYNE_POINTCLOUD2:
             scan = preprocess_->VelodynePointsHandler(msg, S_TO_NS(timestamp));
             break;

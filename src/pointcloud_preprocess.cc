@@ -23,6 +23,7 @@
 #include "pointcloud_preprocess.h"
 
 #include <glog/logging.h>
+#include <cmath>
 #include <execution>
 
 namespace kuma_lio {
@@ -121,6 +122,31 @@ PointCloud::Ptr PointCloudPreprocess::HesaiHandler(const sensor_msgs::PointCloud
         std::int64_t scan_start_offset = S_TO_NS(pl_orig.points[i].timestamp - base_time);
         added_pt.SetTimeNs(scan_start + scan_start_offset);
         cloud_out->push_back(added_pt);
+    }
+    return cloud_out;
+}
+
+PointCloud::Ptr PointCloudPreprocess::RobosenseHandler(const sensor_msgs::PointCloud2::ConstPtr &msg,
+                                                       std::int64_t scan_start) {
+    pcl::PointCloud<robosense_ros::Point> pl_orig;
+    pcl::fromROSMsg(*msg, pl_orig);
+    PointCloud::Ptr cloud_out(new PointCloud);
+    cloud_out->reserve(pl_orig.size());
+    const double min_range2 = param.blind * param.blind;
+    const double max_range2 = param.det_range_ * param.det_range_;
+    for (size_t i = 0; i < pl_orig.size(); ++i) {
+        if (i % param.point_filter_num != 0) continue;
+        const robosense_ros::Point& src = pl_orig[i];
+        if (!std::isfinite(src.x) || !std::isfinite(src.y) || !std::isfinite(src.z)) continue;
+        const double range2 = src.x * src.x + src.y * src.y + src.z * src.z;
+        if (range2 < min_range2 || range2 > max_range2) continue;
+        Point dst;
+        dst.x = src.x;
+        dst.y = src.y;
+        dst.z = src.z;
+        dst.intensity = src.intensity;
+        dst.SetTimeNs(scan_start + static_cast<std::int64_t>(src.t));
+        cloud_out->push_back(dst);
     }
     return cloud_out;
 }

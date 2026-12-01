@@ -102,12 +102,34 @@ POINT_CLOUD_REGISTER_POINT_STRUCT(hesai_ros::Point,
 )
 // clang-format on
 
+namespace robosense_ros {
+struct EIGEN_ALIGN16 Point {
+    PCL_ADD_POINT4D;
+    float intensity;
+    std::uint16_t ring;
+    std::uint32_t t;
+    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+};
+}  // namespace robosense_ros
+
+// clang-format off
+POINT_CLOUD_REGISTER_POINT_STRUCT(robosense_ros::Point,
+                                (float, x, x)
+                                (float, y, y)
+                                (float, z, z)
+                                (float, intensity, intensity)
+                                (std::uint16_t, ring, ring)
+                                (std::uint32_t, t, t)
+)
+// clang-format on
+
 namespace kuma_lio {
 
 enum class LidarType {
     LIVOX = 1,
     OUSTER,
     HESAI,
+    ROBOSENSE,
     VELODYNE_POINTCLOUD2,
 };
 inline LidarType LidarTypeFromString(const std::string &lidar_type_str) {
@@ -117,6 +139,8 @@ inline LidarType LidarTypeFromString(const std::string &lidar_type_str) {
         return LidarType::OUSTER;
     } else if (lidar_type_str == "HESAI") {
         return LidarType::HESAI;
+    } else if (lidar_type_str == "ROBOSENSE") {
+        return LidarType::ROBOSENSE;
     } else if (lidar_type_str == "VELODYNE_POINTCLOUD2") {
         return LidarType::VELODYNE_POINTCLOUD2;
     }else {
@@ -146,6 +170,7 @@ class PointCloudPreprocess {
     PointCloud::Ptr LivoxHandler(const livox_ros_driver::CustomMsg::ConstPtr &msg, std::int64_t scan_start);
     PointCloud::Ptr OusterHandler(const sensor_msgs::PointCloud2::ConstPtr &msg, std::int64_t scan_start);
     PointCloud::Ptr HesaiHandler(const sensor_msgs::PointCloud2::ConstPtr &msg, std::int64_t scan_start);
+    PointCloud::Ptr RobosenseHandler(const sensor_msgs::PointCloud2::ConstPtr &msg, std::int64_t scan_start);
     PointCloud::Ptr VelodynePointsHandler(const sensor_msgs::PointCloud2::ConstPtr &msg, std::int64_t scan_start);
     PreprocessParam param;
 };
