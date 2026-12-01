@@ -220,7 +220,12 @@ void GpMapping::Run() {
             const LbaParam& lp = param->lba;
             gp_lio_->lba->InitMap(init_ps, lp.range_err * lp.range_err + lp.pose_var);
         } else {
-            gp_lio_->octo_map->Insert(init_ps);
+            std::vector<OctoPoint> init_map_points;
+            init_map_points.reserve(init_ps.size());
+            const Mat3 init_var =
+                (param->lba.range_err * param->lba.range_err + param->lba.pose_var) * Mat3::Identity();
+            for (const Vec3& p : init_ps) init_map_points.push_back(OctoPoint{p, init_var});
+            gp_lio_->octo_map->Insert(init_map_points);
         }
         gp_lio_->InitState(q0_, t0_ns, bg0);
         if_localmap_initialized = true;

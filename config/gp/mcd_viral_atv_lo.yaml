@@ -24,12 +24,13 @@ gp:
   node_hz: 100  # CTE-MLO mapping/rate: 10 ms windows
   ds_scan_voxel: 0.0  # off: CTE-MLO downsamples each window
   ds_window_voxel: 0.2  # CTE-MLO filter_size_surf, VoxelGrid centroid per window
-  w_pt: 0.001  # CTE-MLO mapping/pc_cov, the variance of every match [m^2]
+  w_pt: 0.001  # CTE-MLO average point-to-plane variance [m^2]
+  uncertainty_scale: 0.25  # blend between constant and scan-normalized covariance weights
   max_residual: 0.5    # a matched point is used when |point-to-plane| < this or the prior pins it (H P H^T < w_pt) [m]
   imu_acc_chi2: 11.345  # accelerometer chi-square gate, 3 dof (11.345 = 99%)
   # motion priors (the only motion hyperparameters): PSDs of jerk and angular acceleration, bias random walks
-  qc_pos: 0.05  # [m^2/s^5] 6 short MCD bags vs CTE-MLO: 0.05/0.05 wins 4, ties 2 (sum 4.69 vs 6.72); 0.005 diverges on 3
-  qc_rot: 0.05  # [rad^2/s^3] (CTE-MLO's acc/gyr_cov 0.5 per 10 ms step is 0.005)
+  qc_pos: 0.05  # [m^2/s^5]
+  qc_rot: 0.05  # [rad^2/s^3]
   qc_bg: 0.0      # RESPLE has no bias random walk
   qc_ba: 0.0
   # prior of the first node (start at rest, attitude from gravity)

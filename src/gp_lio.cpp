@@ -380,11 +380,13 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
 
 void GP_LIO::UpdateLocalBA() {
     if (!param->ba_enable_) {
-        // CTE-MLO: every window's points, registered with the updated window, go into the map
-        std::vector<Vec3> pw;
-        pw.reserve(pt_meas.size());
-        for (const GpPointData& pt : pt_meas) pw.push_back(pt.point_world);
-        octo_map->Insert(pw);
+        // Each registered map point carries measurement and pose covariance;
+        // OctoMap propagates it to the fitted plane parameters.
+        std::vector<OctoPoint> points;
+        points.reserve(pt_meas.size());
+        for (const GpPointData& pt : pt_meas)
+            points.push_back(OctoPoint{pt.point_world, pt.world_cov + param->lba.pose_var * Mat3::Identity()});
+        octo_map->Insert(points);
         return;
     }
     for (const GpPointData& pt : pt_meas) lba_points_.push_back(LbaPoint{pt.point_world, pt.world_cov});
@@ -458,15 +460,16 @@ int GP_LIO::Match(const Mat42& P_prior, bool first) {
         Interp it;
         Interpolate(pt.coeff, it, first);
         pt.point_world = it.R * pt.point_body + it.p;
+        const Mat3 var_meas = it.R * pt.body_cov * it.R.transpose();
         if (!param->ba_enable_) {
-            // CTE-MLO's map: the closest plane of the voxel within octo_map.max_dist, one weight for every match
-            Vec3 n;
-            double d, dist;
-            if (octo_map->Query(pt.point_world, &n, &d, &dist)) {
+            OctoPlaneHit hit;
+            if (octo_map->Query(pt.point_world, &hit)) {
                 pt.if_valid = true;
-                pt.ppl_normal = n;
-                pt.ppl_d = d;
-                pt.r_var = param->w_pt;
+                pt.ppl_normal = hit.normal;
+                pt.ppl_d = hit.d;
+                // Paper eq. (13): residual variance from the uncertain plane
+                // and current LiDAR point. w_pt is a small numerical/model floor.
+                pt.r_var = param->w_pt + hit.plane_sigma + hit.normal.dot(var_meas * hit.normal);
             }
             continue;
         }
@@ -477,7 +480,6 @@ int GP_LIO::Match(const Mat42& P_prior, bool first) {
             J += it.P;
             pt.state_cov = J * P_prior * J.transpose();
         }
-        const Mat3 var_meas = it.R * pt.body_cov * it.R.transpose();
         const Mat3 var_w = var_meas + pt.state_cov;
         PlaneHit hit;
         // the residual may grow with the range (attitude error): FAST-LIO's 1 - 0.9 |pd| / sqrt(|p|) > 0.9,
@@ -490,6 +492,28 @@ int GP_LIO::Match(const Mat42& P_prior, bool first) {
             // as Voxel-SLAM's R^-1 = 1 / (0.0005 + sigma_d): w_pt plus the plane's and the point's variance along n,
             // but without the state part (it is in P already; with it ntu_day_02 0.153 -> 0.25)
             pt.r_var = param->w_pt + hit.plane_sigma + hit.normal.dot(var_meas * hit.normal);
+        }
+    }
+    // Plane-point covariance provides reliable relative confidence, while its
+    // absolute scale is conservative because map points from one scan share a
+    // pose error. Preserve the configured average LiDAR information and use
+    // uncertainty_scale only to blend constant and adaptive relative weights.
+    double adaptive_weight_sum = 0.0;
+    int valid = 0;
+    for (const GpPointData& pt : pt_meas) {
+        if (!pt.if_valid) continue;
+        adaptive_weight_sum += 1.0 / pt.r_var;
+        ++valid;
+    }
+    if (valid > 0 && adaptive_weight_sum > 0.0) {
+        const double adaptive_weight_mean = adaptive_weight_sum / valid;
+        const double fixed_weight = 1.0 / param->w_pt;
+        for (GpPointData& pt : pt_meas) {
+            if (!pt.if_valid) continue;
+            const double relative_weight = (1.0 / pt.r_var) / adaptive_weight_mean;
+            const double blended_weight =
+                fixed_weight * ((1.0 - param->uncertainty_scale) + param->uncertainty_scale * relative_weight);
+            pt.r_var = 1.0 / blended_weight;
         }
     }
     int eff = 0;

@@ -67,6 +67,7 @@ class GpParam {
     double ds_scan_voxel;  // per-scan uniform-sampling leaf [m], 0: off
     double ds_window_voxel;  // per-window voxel-grid leaf, the centroid per voxel (CTE-MLO's VoxelGrid) [m], 0: off
     double w_pt;           // constant part of the point-to-plane variance (Voxel-SLAM's 0.0005) [m^2]
+    double uncertainty_scale;  // blend [0,1] between constant and scan-normalized adaptive LiDAR weights
     double max_residual;   // a matched point is used when |z| < max_residual or H P H^T < its variance [m]
     double imu_acc_chi2;   // gate on the accelerometer's Mahalanobis distance^2 (3 dof)
     double qc_pos;         // PSD of the jerk (WNOJ position prior) [m^2/s^5]
@@ -129,6 +130,9 @@ class GpParam {
             ds_scan_voxel = GpKey<double>(g, "ds_scan_voxel");
             ds_window_voxel = GpKey<double>(g, "ds_window_voxel");
             w_pt = GpKey<double>(g, "w_pt");
+            uncertainty_scale = g["uncertainty_scale"] ? GpKey<double>(g, "uncertainty_scale") : 1.0;
+            CHECK_GE(uncertainty_scale, 0.0);
+            CHECK_LE(uncertainty_scale, 1.0);
             max_residual = GpKey<double>(g, "max_residual");
             imu_acc_chi2 = GpKey<double>(g, "imu_acc_chi2");
             qc_pos = GpKey<double>(g, "qc_pos");
