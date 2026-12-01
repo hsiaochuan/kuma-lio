@@ -65,7 +65,7 @@ class OctoMap {
         Vec3 sum = Vec3::Zero();
         Mat3 sum_ppt = Mat3::Zero();
         int n = 0;                   // points absorbed into sum, sum_ppt
-        std::vector<Vec3> pending;   // inserted, not yet absorbed
+        std::vector<Vec3> points;   // inserted, not yet absorbed
     };
     struct Plane {
         Vec3 center, normal;

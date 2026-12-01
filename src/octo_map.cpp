@@ -30,7 +30,8 @@
 namespace kuma_lio {
 
 OctoMap::Root::Root(int max_layer) : layers(max_layer + 1) {
-    for (int layer = 0, nodes = 1; layer <= max_layer; ++layer, nodes *= 8) layers[layer].resize(nodes);
+    for (int layer = 0, node_cnt = 1; layer <= max_layer; ++layer, node_cnt *= 8)
+        layers[layer].resize(node_cnt);
     layers[0][0].exists = true;
 }
 
@@ -45,7 +46,7 @@ OctoMap::OctoMap(const OctoMapParam& param) : param_(param) {
 
 void OctoMap::Insert(const std::vector<Vec3>& points) {
     // cut_voxel: every point into the pending list of its root voxel
-    std::vector<Root*> touched;
+    std::vector<Root*> touched_roots;
     for (const Vec3& p : points) {
         const VOXEL_LOCATION loc(p, param_.root_voxel);
         std::unique_ptr<Root>& root = map_[loc];
@@ -55,17 +56,17 @@ void OctoMap::Insert(const std::vector<Vec3>& points) {
             node.center = (Vec3(loc.x, loc.y, loc.z) + Vec3::Constant(0.5)) * param_.root_voxel;
             node.quarter = param_.root_voxel / 4.0;
         }
-        root->layers[0][0].pending.push_back(p);
+        root->layers[0][0].points.push_back(p);
         if (!root->touched) {
             root->touched = true;
-            touched.push_back(root.get());
+            touched_roots.push_back(root.get());
         }
     }
     // refit the touched roots: their plane lists are rebuilt from the whole tree
-    const int n = static_cast<int>(touched.size());
-#pragma omp parallel for num_threads(param_.num_threads) schedule(dynamic, 16) if (n > 64)
-    for (int i = 0; i < n; ++i) {
-        Root* root = touched[i];
+    const int N_touched = static_cast<int>(touched_roots.size());
+#pragma omp parallel for num_threads(param_.num_threads) schedule(dynamic, 16) if (N_touched > 64)
+    for (int i = 0; i < N_touched; ++i) {
+        Root* root = touched_roots[i];
         RefitRoot(root);
         root->touched = false;
     }
@@ -73,62 +74,61 @@ void OctoMap::Insert(const std::vector<Vec3>& points) {
 
 void OctoMap::RefitRoot(Root* root) const {
     root->planes.clear();
-    std::vector<std::vector<char>> reachable(param_.max_layer + 1);
+    std::vector<std::vector<char>> reach_nodes(param_.max_layer + 1);
     for (int layer = 0; layer <= param_.max_layer; ++layer)
-        reachable[layer].assign(root->layers[layer].size(), false);
-    reachable[0][0] = true;
+        reach_nodes[layer].assign(root->layers[layer].size(), false);
+    reach_nodes[0][0] = true;
 
     // The former recursive pre-order traversal is equivalent to this
     // level-major pass because nodes only pass pending points downward.
     for (int layer = 0; layer <= param_.max_layer; ++layer) {
         std::vector<Node>& nodes = root->layers[layer];
-        for (int node_idx = 0; node_idx < static_cast<int>(nodes.size()); ++node_idx) {
-            Node& node = nodes[node_idx];
-            if (!reachable[layer][node_idx] || !node.exists) continue;
+        for (int i = 0; i < static_cast<int>(nodes.size()); ++i) {
+            Node& node = nodes[i];
+            if (!reach_nodes[layer][i] || !node.exists) continue;
 
-            // OCTO_TREE::recut: too few points, wait; pending points remain.
-            if (static_cast<int>(node.pending.size()) + node.n < param_.min_points) continue;
-            for (const Vec3& p : node.pending) {
+            if (static_cast<int>(node.points.size()) + node.n < param_.min_points) continue;
+            for (const Vec3& p : node.points) {
                 node.sum += p;
                 node.sum_ppt += p * p.transpose();
             }
-            node.n += static_cast<int>(node.pending.size());
+            node.n += static_cast<int>(node.points.size());
             const Vec3 center = node.sum / node.n;
             const Mat3 cov = node.sum_ppt / node.n - center * center.transpose();
             const Eigen::SelfAdjointEigenSolver<Mat3> saes(cov);
             const Vec3 eig = saes.eigenvalues();
             if (eig[1] >= param_.planar_ratio * eig[0] || eig[0] < param_.planar_eig) {
                 root->planes.push_back(Plane{center, saes.eigenvectors().col(0).normalized()});
-                std::vector<Vec3>().swap(node.pending);
+                std::vector<Vec3>().swap(node.points);
                 continue;
             }
             if (layer == param_.max_layer) {
-                std::vector<Vec3>().swap(node.pending);
+                std::vector<Vec3>().swap(node.points);
                 continue;
             }
 
             // A non-planar node distributes only its new points. Existing
             // children are all made reachable, as in the former recursion.
-            for (const Vec3& p : node.pending) {
+            for (const Vec3& p : node.points) {
                 int xyz[3];
                 for (int k = 0; k < 3; ++k) xyz[k] = p[k] > node.center[k] ? 1 : 0;
                 const int octant = 4 * xyz[0] + 2 * xyz[1] + xyz[2];
-                Node& child = root->layers[layer + 1][8 * node_idx + octant];
+                Node& child = root->layers[layer + 1][8 * i + octant];
                 if (!child.exists) {
                     child.exists = true;
                     for (int k = 0; k < 3; ++k)
                         child.center[k] = node.center[k] + (2 * xyz[k] - 1) * node.quarter;
                     child.quarter = node.quarter / 2.0;
                 }
-                child.pending.push_back(p);
+                child.points.push_back(p);
             }
-            std::vector<Vec3>().swap(node.pending);
+            std::vector<Vec3>().swap(node.points);
             for (int octant = 0; octant < 8; ++octant) {
-                const int child_idx = 8 * node_idx + octant;
-                if (root->layers[layer + 1][child_idx].exists) reachable[layer + 1][child_idx] = true;
+                const int child_idx = 8 * i + octant;
+                if (root->layers[layer + 1][child_idx].exists) reach_nodes[layer + 1][child_idx] = true;
             }
-        }
-    }
+        } // for node
+    } // for layer
 }
 
 bool OctoMap::MatchRoot(const VOXEL_LOCATION& loc, const Vec3& p, Vec3* normal, double* d, double* dist) const {
