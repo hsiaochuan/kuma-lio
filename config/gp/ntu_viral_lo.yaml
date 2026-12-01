@@ -1,0 +1,70 @@
+# NTU VIRAL horizontal Ouster OS1-16. Outputs are in the calibrated body frame.
+common:
+  lid_topic: "/os1_cloud_node1/points"
+  imu_topic: "/imu/imu"
+  imu_enable: false
+  ba_enable: false
+  acc_ratio: false
+  lidar_time_offset: -0.1  # the scan header marks the end of the sweep
+
+num_threads: 4
+lidar_type: OUSTER
+livox_tag_mask: 0
+blind: 1.0
+point_filter_num: 1
+det_range: 1000.0
+# T_Body_Lidar from calibration/lidar_horz.yaml.
+extrin_t_il: [-0.050, 0.0, 0.055]
+extrin_R_il: [1.0, 0.0, 0.0,
+              0.0, 1.0, 0.0,
+              0.0, 0.0, 1.0]
+bag_save_en: false
+
+gp:
+  node_hz: 100
+  adaptive_window: false
+  ds_scan_voxel: 0.0
+  ds_window_voxel: 0.1
+  w_pt: 0.001
+  max_residual: 0.5
+  imu_acc_chi2: 11.345
+  qc_pos: 0.05
+  qc_rot: 0.05
+  qc_bg: 0.0
+  qc_ba: 0.0
+  P0_rot: 0.001
+  P0_omega: 0.01
+  P0_pos: 0.01
+  P0_vel: 0.01
+  P0_acc: 0.01
+  cov_bg: [1.0e-3, 1.0e-3, 1.0e-3]
+  cov_ba: [0.2, 0.2, 0.2]
+  cov_acc: [0.25, 0.25, 0.25]
+  cov_gyro: [0.1, 0.1, 0.1]
+
+lba:
+  win_size: 10
+  frame_dt: 0.1
+  voxel_size: 1.0
+  plane_eigen_ratio: 0.1
+  min_plane_size: 0.1
+  clutter_points: 30
+  min_points: 5
+  max_fix_points: 30
+  max_iter: 5
+  sigma_num: 4
+  pose_var: 1.0e-4
+  range_err: 0.02
+  angle_err: 0.05
+  map_range: 200.0
+  optimize: true
+  fb_std_pos: 0.02
+  fb_std_ort: 0.01
+
+octo_map:
+  root_voxel: 2.0
+  max_layer: 2
+  min_points: 5
+  planar_ratio: 6.0
+  planar_eig: 0.05
+  max_dist: 0.5
