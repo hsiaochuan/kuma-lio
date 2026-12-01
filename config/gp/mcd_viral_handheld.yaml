@@ -2,7 +2,7 @@ common:
   lid_topic: "/livox/lidar"
   imu_topic: "/vn200/imu"
   imu_enable: true  # false: LiDAR-only (no IMU factors, start at identity attitude), needs gp.qc_pos 10 + qc_rot 1 (1e4 spins in the first window; 100/10 diverges on tuhh_night_09)
-  ba_enable: true  # true: LocalBA voxel map + LiDAR-only BA (lba:); false: CTE-MLO's local map (octo_map:), no BA
+  ba_enable: false  # true: LocalBA voxel map + LiDAR-only BA (lba:); false: CTE-MLO's local map (octo_map:), no BA
   acc_ratio: false
   lidar_time_offset: 0
 

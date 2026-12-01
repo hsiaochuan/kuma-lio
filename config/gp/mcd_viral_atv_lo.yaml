@@ -1,4 +1,4 @@
-# LiDAR-only GP on CTE-MLO's local map (no IMU, no BA). Point input, windows, downsampling, point weight and the
+# LiDAR-only GP with LocalBA and faster-lio LRU maps. Point input, windows, downsampling, point weight and the
 # initial covariance are CTE-MLO's (benchmark_methods/configs/ctemlo/mcd*.yaml); qc_pos / qc_rot are the GP's own
 common:
   lid_topic: "/livox/lidar"
@@ -22,10 +22,6 @@ extrin_R_il: [0.99985813160508060000, -0.0002258196228773494, -0.016842377168758
 bag_save_en: false
 gp:
   node_hz: 100  # CTE-MLO mapping/rate: 10 ms windows
-  adaptive_window: false  # choose the window end from raw point localizability
-  adaptive_window_min_ms: 0
-  adaptive_window_max_ms: 25
-  localizability_target: 4.0
   ds_scan_voxel: 0.0  # off: CTE-MLO downsamples each window
   ds_window_voxel: 0.2  # CTE-MLO filter_size_surf, VoxelGrid centroid per window
   w_pt: 0.001  # CTE-MLO mapping/pc_cov, the variance of every match [m^2]

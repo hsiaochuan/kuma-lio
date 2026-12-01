@@ -236,9 +236,20 @@ void GP_LIO::InitState(const Eigen::Quaterniond& R0, int64_t t0_ns, const Vec3& 
 
 void GP_LIO::Shift() {
     // Section 8.5: freeze the anchor at node k-1, drop node k-1, predict node k+1
-    anchor_ = (anchor_ * Eigen::Quaterniond(Exp(x.segment<3>(kPhi)))).normalized();
+    const Vec3 phi_old = x.segment<3>(kPhi);
     const Vec21 xk = x.tail<NX>();
-    const Mat21 Pkk = P.bottomRightCorner<NX, NX>();
+    const Vec3 phi_retained = xk.segment<3>(kPhi);
+    anchor_ = (anchor_ * Eigen::Quaterniond(Exp(phi_old))).normalized();
+
+    // In the new fixed anchor, the retained additive rotation perturbation is
+    // J_anchor * delta_phi_old + delta_phi_retained.
+    const Mat3 J_anchor = JrInv(phi_retained) * Exp(-phi_retained) * Jr(phi_old);
+    const Eigen::Matrix<double, 3, NX> cross = J_anchor * P.block<3, NX>(kPhi, NX);
+    Mat21 Pkk = P.bottomRightCorner<NX, NX>();
+    Pkk.block<3, NX>(kPhi, 0) += cross;
+    Pkk.block<NX, 3>(0, kPhi) += cross.transpose();
+    Pkk.block<3, 3>(kPhi, kPhi) += J_anchor * P.block<3, 3>(kPhi, kPhi) * J_anchor.transpose();
+
     Vec21 xn;
     Mat21 F, GQGt;
     PredictNode(xk, xn, F, GQGt);

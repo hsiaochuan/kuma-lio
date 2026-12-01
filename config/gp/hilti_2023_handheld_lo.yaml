@@ -22,10 +22,6 @@ bag_save_en: false
 
 gp:
   node_hz: 100
-  adaptive_window: false  # choose the window end from raw point localizability
-  adaptive_window_min_ms: 10
-  adaptive_window_max_ms: 20
-  localizability_target: 4.0
   ds_scan_voxel: 0.0
   ds_window_voxel: 0.2
   w_pt: 0.001

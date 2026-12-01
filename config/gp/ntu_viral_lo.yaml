@@ -22,10 +22,9 @@ bag_save_en: false
 
 gp:
   node_hz: 100
-  adaptive_window: false
   ds_scan_voxel: 0.0
   ds_window_voxel: 0.1
-  w_pt: 0.001
+  w_pt: 0.01
   max_residual: 0.5
   imu_acc_chi2: 11.345
   qc_pos: 0.05
