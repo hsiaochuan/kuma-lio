@@ -49,7 +49,7 @@ struct OctoMapParam {
 
 class OctoMap {
    public:
-    explicit OctoMap(const OctoMapParam& param) : param_(param) {}
+    explicit OctoMap(const OctoMapParam& param);
     // world points into the map; the touched root voxels are refit
     void Insert(const std::vector<Vec3>& points);
     // the plane closest to p (normal . x + d = 0), with dist = normal . p + d
@@ -58,23 +58,28 @@ class OctoMap {
 
    private:
     struct Node {
+        EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+        bool exists = false;
         Vec3 center = Vec3::Zero();  // of the node's cube
         double quarter = 0.0;        // a quarter of its edge
         Vec3 sum = Vec3::Zero();
         Mat3 sum_ppt = Mat3::Zero();
         int n = 0;                   // points absorbed into sum, sum_ppt
         std::vector<Vec3> pending;   // inserted, not yet absorbed
-        std::unique_ptr<Node> leaves[8];
     };
     struct Plane {
         Vec3 center, normal;
     };
     struct Root {
-        Node node;
+        explicit Root(int max_layer);
+        // Complete, level-major octree storage: layer l has 8^l slots and
+        // child(octant) = 8 * parent + octant. Only slots with exists=true
+        // have ever received a point.
+        std::vector<std::vector<Node>> layers;
         std::vector<Plane> planes;  // every plane of the tree, refit on each update
         bool touched = false;
     };
-    void Recut(Node* node, int layer, std::vector<Plane>* planes) const;
+    void RefitRoot(Root* root) const;
     bool MatchRoot(const VOXEL_LOCATION& loc, const Vec3& p, Vec3* normal, double* d, double* dist) const;
 
     OctoMapParam param_;
