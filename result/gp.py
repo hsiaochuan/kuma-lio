@@ -18,10 +18,11 @@ NTU_PRISM_LEVER = (-0.293656, -0.012288, -0.273095)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--datasets", nargs="+", choices=("mcd_viral", "hilti_2023", "ntu_viral", "hrmc"),
+    parser.add_argument("--datasets", nargs="+",
+                        choices=("mcd_viral", "hilti_2023", "ntu_viral", "i2nav_robot"),
                         default=["mcd_viral"])
     parser.add_argument("--sequences", nargs="+", help="Bag names without .bag")
-    parser.add_argument("--mode", choices=("lo", "lio"), default="lio")
+    parser.add_argument("--mode", choices=("lo", "lio"), default="lo")
     parser.add_argument("--data-root", type=Path, default=DATA)
     parser.add_argument("--output-root", type=Path, default=REPO / "result/test_results/gp")
     parser.add_argument("--start", type=float, default=0.0)
@@ -32,7 +33,7 @@ def main():
     mcd = args.data_root / "MCD_VIRAL"
     hilti = args.data_root / "hilti2023"
     ntu = args.data_root / "ntu_viral"
-    hrmc = args.data_root / "HRMC_rosbag1"
+    i2nav = args.data_root / "inav-robot"
     suffix = "_lo" if args.mode == "lo" else ""
     datasets = {
         "mcd_viral": (mcd / "bag", mcd / "ground_truth", {
@@ -44,7 +45,7 @@ def main():
             "site*_handheld_*.bag": "hilti_2023_handheld_lo.yaml",
         }),
         "ntu_viral": (ntu, ntu / "groundtruth", {"*.bag": "ntu_viral_lo.yaml"}),
-        "hrmc": (hrmc, hrmc / "groundtruth", {"run_*.bag": f"hrmc_robosense{suffix}.yaml"}),
+        "i2nav_robot": (i2nav, i2nav / "groundtruth", {"*.bag": f"i2nav_robot{suffix}.yaml"}),
     }
     if args.mode == "lio" and set(args.datasets) - {"mcd_viral", "hrmc"}:
         parser.error("--mode lio is only supported for mcd_viral and hrmc")
