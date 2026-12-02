@@ -30,6 +30,25 @@ namespace {
 const Mat3 I3 = Mat3::Identity();
 // below this angle the scalar functions of Jr, Jr^-1 and their derivatives use their Taylor series
 constexpr double kSmallAngle = 0.05;
+
+Mat3 PointCovariance(const Vec3& point, double range_err, double angle_err) {
+    Vec3 p = point;
+    if (p.z() == 0.0) p.z() = 1e-4;
+    const double range = p.norm();
+    const Vec3 direction = p / range;
+    Mat3 direction_hat;
+    direction_hat << 0, -direction.z(), direction.y(), direction.z(), 0, -direction.x(), -direction.y(),
+        direction.x(), 0;
+    Vec3 b1(1, 1, -(direction.x() + direction.y()) / direction.z());
+    b1.normalize();
+    const Vec3 b2 = b1.cross(direction).normalized();
+    Eigen::Matrix<double, 3, 2> tangent;
+    tangent << b1, b2;
+    const Eigen::Matrix<double, 3, 2> angular_jacobian = range * direction_hat * tangent;
+    const double angular_sine = std::sin(angle_err * M_PI / 180.0);
+    return direction * (range_err * range_err) * direction.transpose() +
+           angular_sine * angular_sine * angular_jacobian * angular_jacobian.transpose();
+}
 }  // namespace
 
 Mat3 Skew(const Vec3& v) {
@@ -156,15 +175,9 @@ void UniformSample(PointCloud& cloud, double leaf) {
 
 void GP_LIO::Init() {
     dt_s = NS_TO_S(static_cast<double>(param->dt_ns));
-    if (param->ba_enable_) {
-        lba = std::make_unique<LocalBA>(param->lba);
-        LOG(INFO) << "voxel map + LiDAR-only local BA: voxel " << param->lba.voxel_size << " window "
-                  << param->lba.win_size << " frame " << param->lba.frame_dt << " s";
-    } else {
-        octo_map = std::make_unique<OctoMap>(param->octo_map);
-        LOG(INFO) << "CTE-MLO map: root voxel " << param->octo_map.root_voxel << " layers " << param->octo_map.max_layer
-                  << " match within " << param->octo_map.max_dist << " m";
-    }
+    octo_map = std::make_unique<OctoMap>(param->octo_map);
+    LOG(INFO) << "OctoMap: root voxel " << param->octo_map.root_voxel << " layers " << param->octo_map.max_layer
+              << " match within " << param->octo_map.max_dist << " m";
 }
 
 void GP_LIO::PredictNode(const Vec21& xk, Vec21& xn, Mat21& F, Mat21& GQGt) const {
@@ -231,7 +244,6 @@ void GP_LIO::InitState(const Eigen::Quaterniond& R0, int64_t t0_ns, const Vec3& 
     t_prev_ns = t0_ns;
     t_cur_ns = t0_ns + param->dt_ns;
     num_window_ = 0;
-    lba_last_cut_ns_ = t0_ns;
 }
 
 void GP_LIO::Shift() {
@@ -352,7 +364,7 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
         d.point_body = points_body->at(i).getVector3fMap().cast<double>();
         d.time_ns = points_body->at(i).GetTimeNs();
         d.coeff = MakeCoeff(d.time_ns);
-        d.body_cov = BodyPointCov(d.point_body, param->lba.range_err, param->lba.angle_err);
+        d.body_cov = PointCovariance(d.point_body, param->range_err, param->angle_err);
     }
 
     IterativeUpdate();
@@ -367,10 +379,10 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
         pt.world_cov = it.R * pt.body_cov * it.R.transpose();
     }
     const double t_update = timer.ElapsedMiniSeconds(true);
-    UpdateLocalBA();
+    InsertMapPoints();
     const double t_map = timer.ElapsedMiniSeconds(true);
     TimeProfiler::Instance().Add("gp/update", t_update + t_map);
-    VLOG(1) << "time [ms]: update " << t_update << " lba " << t_map << " points " << pt_meas.size();
+    VLOG(1) << "time [ms]: update " << t_update << " map " << t_map << " points " << pt_meas.size();
     if (num_window_ % 1000 == 0) {
         LOG(INFO) << "Node at " << NS_TO_S(t_cur_ns) << " s: v " << x.segment<3>(NX + kV).transpose() << " bg "
                   << x.segment<3>(NX + kBg).transpose() << " ba " << x.segment<3>(NX + kBa).transpose() << " (std "
@@ -378,119 +390,30 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
     }
 }
 
-void GP_LIO::UpdateLocalBA() {
-    if (!param->ba_enable_) {
-        // Each registered map point carries measurement and pose covariance;
-        // OctoMap propagates it to the fitted plane parameters.
-        std::vector<OctoPoint> points;
-        points.reserve(pt_meas.size());
-        for (const GpPointData& pt : pt_meas)
-            points.push_back(OctoPoint{pt.point_world, pt.world_cov + param->lba.pose_var * Mat3::Identity()});
-        octo_map->Insert(points);
-        return;
-    }
-    for (const GpPointData& pt : pt_meas) lba_points_.push_back(LbaPoint{pt.point_world, pt.world_cov});
-    if (t_cur_ns - lba_last_cut_ns_ < S_TO_NS(param->lba.frame_dt)) return;
-    lba_last_cut_ns_ = t_cur_ns;
-    Timer timer;  // gp/lba: the windows that cut a BA frame
-
-    // the frame is the end node: its points into the body frame there
-    const Eigen::Isometry3d pose = NodePose(1);
-    LbaState odom;
-    odom.R = pose.linear();
-    odom.p = pose.translation();
-    odom.v = x.segment<3>(NX + kV);
-    odom.bg = x.segment<3>(NX + kBg);
-    odom.ba = x.segment<3>(NX + kBa);
-    const Mat3 Rt = odom.R.transpose();
-    std::vector<LbaPoint> points(lba_points_.size());
-    for (size_t i = 0; i < points.size(); ++i) {
-        points[i].p = Rt * (lba_points_[i].p - odom.p);
-        points[i].var = Rt * lba_points_[i].var * odom.R;
-    }
-    lba_points_.clear();
-
-    if (lba->AddFrame(t_cur_ns, odom, std::move(points), param->lba_optimize) && param->lba_optimize)
-        AlignToBA(lba->Newest());
-    TimeProfiler::Instance().Add("gp/lba", timer.ElapsedMiniSeconds());
+void GP_LIO::InsertMapPoints() {
+    std::vector<OctoPoint> points;
+    points.reserve(pt_meas.size());
+    for (const GpPointData& pt : pt_meas)
+        points.push_back(OctoPoint{pt.point_world, pt.world_cov + param->map_pose_var * Mat3::Identity()});
+    octo_map->Insert(points);
 }
 
-void GP_LIO::AlignToBA(const LbaState& ba) {
-    // The BA's newest frame is the end node k: its position and attitude are one 6-row observation of node k,
-    // taken in by one Kalman update of the whole window state (mean and covariance).
-    //   position:  y_p = p_ba - p_k,                     H = Pi^p_k
-    //   attitude:  y_r = Log(R_k^T R_ba),  R_k = anchor Exp(phi0) Exp(phi1); under the right perturbation
-    //              R_k Exp(dr), y_r -> y_r - Jl^-1(y_r) dr with dr = Exp(-phi1) Jr(phi0) dphi0 + Jr(phi1) dphi1
-    //              (doc eq. 27)
-    const Vec3 phi0 = x.segment<3>(kPhi), phi1 = x.segment<3>(NX + kPhi);
-    const Eigen::Isometry3d before = NodePose(1);
-    const Eigen::AngleAxisd aa(before.linear().transpose() * ba.R);
-    const Vec3 y_rot = aa.angle() * aa.axis();
-    Eigen::Matrix<double, 6, 1> y;
-    y << ba.p - before.translation(), y_rot;
-    Eigen::Matrix<double, 6, NY> H = Eigen::Matrix<double, 6, NY>::Zero();
-    H.block<3, 3>(0, NX + kP).setIdentity();
-    const Mat3 Jl_inv = JrInv(-y_rot);
-    H.block<3, 3>(3, kPhi) = Jl_inv * Exp(-phi1) * Jr(phi0);
-    H.block<3, 3>(3, NX + kPhi) = Jl_inv * Jr(phi1);
-    Eigen::Matrix<double, 6, 1> r_var;
-    r_var << Vec3::Constant(param->fb_std_pos * param->fb_std_pos), Vec3::Constant(param->fb_std_ort * param->fb_std_ort);
-
-    const Eigen::Matrix<double, NY, 6> PHt = P * H.transpose();
-    Eigen::Matrix<double, 6, 6> S = H * PHt;
-    S.diagonal() += r_var;
-    const Eigen::Matrix<double, NY, 6> K = PHt * S.inverse();
-    x += K * y;
-    const Mat42 IKH = Mat42::Identity() - K * H;
-    P = IKH * P * IKH.transpose() + K * r_var.asDiagonal() * K.transpose();  // Joseph form
-    P = 0.5 * (P + P.transpose()).eval();
-
-    const Eigen::Isometry3d after = NodePose(1);
-    VLOG(1) << "BA align: innovation " << y.head<3>().norm() << " m " << y_rot.norm() << " rad, left "
-            << (ba.p - after.translation()).norm() << " m, prior std "
-            << std::sqrt(S(0, 0) - r_var(0)) << " m " << std::sqrt(S(3, 3) - r_var(3)) << " rad";
-}
-
-int GP_LIO::Match(const Mat42& P_prior, bool first) {
+int GP_LIO::Match() {
     const int num_pt = static_cast<int>(pt_meas.size());
 #pragma omp parallel for num_threads(param->num_threads) schedule(dynamic) if (num_pt > kMinParallelPoints)
     for (int i = 0; i < num_pt; i++) {
         GpPointData& pt = pt_meas[i];
         pt.if_valid = false;
         Interp it;
-        Interpolate(pt.coeff, it, first);
+        Interpolate(pt.coeff, it, false);
         pt.point_world = it.R * pt.point_body + it.p;
         const Mat3 var_meas = it.R * pt.body_cov * it.R.transpose();
-        if (!param->ba_enable_) {
-            OctoPlaneHit hit;
-            if (octo_map->Query(pt.point_world, &hit)) {
-                pt.if_valid = true;
-                pt.ppl_normal = hit.normal;
-                pt.ppl_d = hit.d;
-                // Paper eq. (13): residual variance from the uncertain plane
-                // and current LiDAR point. w_pt is a small numerical/model floor.
-                pt.r_var = param->w_pt + hit.plane_sigma + hit.normal.dot(var_meas * hit.normal);
-            }
-            continue;
-        }
-        if (first) {
-            // Voxel-SLAM's var_world: the state's uncertainty of this world point, J P J^T with J = d(point_world)/dx
-            // (the LiDAR row of eq. 29 without the normal), once per window at the prior
-            Mat3x42 J = -it.R * Skew(pt.point_body) * it.S;
-            J += it.P;
-            pt.state_cov = J * P_prior * J.transpose();
-        }
-        const Mat3 var_w = var_meas + pt.state_cov;
-        PlaneHit hit;
-        // the residual may grow with the range (attitude error): FAST-LIO's 1 - 0.9 |pd| / sqrt(|p|) > 0.9,
-        // i.e. |pd| < sqrt(|p|) / 9
-        if (lba->Query(LbaPoint{pt.point_world, var_w}, &hit) &&
-            pt.point_body.norm() > 81.0 * hit.signed_dist * hit.signed_dist) {
+        OctoPlaneHit hit;
+        if (octo_map->Query(pt.point_world, &hit)) {
             pt.if_valid = true;
             pt.ppl_normal = hit.normal;
             pt.ppl_d = hit.d;
-            // as Voxel-SLAM's R^-1 = 1 / (0.0005 + sigma_d): w_pt plus the plane's and the point's variance along n,
-            // but without the state part (it is in P already; with it ntu_day_02 0.153 -> 0.25)
+            // Paper eq. (13): uncertain plane plus current LiDAR point.
             pt.r_var = param->w_pt + hit.plane_sigma + hit.normal.dot(var_meas * hit.normal);
         }
     }
@@ -615,7 +538,7 @@ void GP_LIO::IterativeUpdate() {
     const Mat42 I = Mat42::Identity();
     Eigen::PartialPivLU<Mat42> lu;
     for (iter = 1; iter <= kMaxIter; ++iter) {
-        num_eff = Match(P_prior, iter == 1);
+        num_eff = Match();
         num_used = BuildSystem(P_prior, N, b);
         // the step of eq. (54) without inverting the prior, (P^-1 + N)^-1 = (I + P N)^-1 P:
         //   delta = -(I + P N)^-1 (e + P b),  e = x - x_prior

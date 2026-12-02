@@ -26,6 +26,9 @@ gp:
   ds_window_voxel: 0.2  # CTE-MLO filter_size_surf, VoxelGrid centroid per window
   w_pt: 0.001  # CTE-MLO average point-to-plane variance [m^2]
   uncertainty_scale: 0.25  # blend between constant and scan-normalized covariance weights
+  range_err: 0.02
+  angle_err: 0.05
+  map_pose_var: 1.0e-4
   max_residual: 0.5    # a matched point is used when |point-to-plane| < this or the prior pins it (H P H^T < w_pt) [m]
   imu_acc_chi2: 11.345  # accelerometer chi-square gate, 3 dof (11.345 = 99%)
   # motion priors (the only motion hyperparameters): PSDs of jerk and angular acceleration, bias random walks

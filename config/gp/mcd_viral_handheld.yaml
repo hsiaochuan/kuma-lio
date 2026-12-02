@@ -23,6 +23,9 @@ gp:
   ds_scan_voxel: 0.2
   ds_window_voxel: 0.0  # per-window voxel-grid centroid leaf [m] (CTE-MLO's VoxelGrid), 0: off
   w_pt: 0.005  # constant part of the point-to-plane variance (plus the plane's and the point's own) [m^2]; 8 MCD bags: 0.005 sum 4.71, 0.003 / 0.01 / 0.02 worse
+  range_err: 0.02
+  angle_err: 0.05
+  map_pose_var: 1.0e-4
   max_residual: 0.5    # a matched point is used when |point-to-plane| < this or the prior pins it (H P H^T < w_pt) [m]
   imu_acc_chi2: 11.345  # accelerometer chi-square gate, 3 dof (11.345 = 99%)
   # motion priors (the only motion hyperparameters): PSDs of jerk and angular acceleration, bias random walks

@@ -219,17 +219,12 @@ void GpMapping::Run() {
         std::vector<Vec3> init_ps;
         init_ps.reserve(init_points_world->size());
         for (const Point& pt : init_points_world->points) init_ps.push_back(pt.getVector3fMap().cast<double>());
-        if (param->ba_enable_) {
-            const LbaParam& lp = param->lba;
-            gp_lio_->lba->InitMap(init_ps, lp.range_err * lp.range_err + lp.pose_var);
-        } else {
-            std::vector<OctoPoint> init_map_points;
-            init_map_points.reserve(init_ps.size());
-            const Mat3 init_var =
-                (param->lba.range_err * param->lba.range_err + param->lba.pose_var) * Mat3::Identity();
-            for (const Vec3& p : init_ps) init_map_points.push_back(OctoPoint{p, init_var});
-            gp_lio_->octo_map->Insert(init_map_points);
-        }
+        std::vector<OctoPoint> init_map_points;
+        init_map_points.reserve(init_ps.size());
+        const Mat3 init_var =
+            (param->range_err * param->range_err + param->map_pose_var) * Mat3::Identity();
+        for (const Vec3& p : init_ps) init_map_points.push_back(OctoPoint{p, init_var});
+        gp_lio_->octo_map->Insert(init_map_points);
         gp_lio_->InitState(q0_, t0_ns, bg0);
         if_localmap_initialized = true;
         LOG(INFO) << "localmap initialized with " << init_points_world->size() << " points, first node at "

@@ -1,37 +1,119 @@
-import os
+"""Run GP odometry on MCD VIRAL, Hilti 2023 handheld, and NTU VIRAL bags."""
+
+import argparse
+from pathlib import Path
 import subprocess
+import tempfile
 import time
 
 from slam_test import SLAMTestRunner
+from evo import EvoException
 
-GP_BIN = "../build/run_gp"
-DATA = "/media/hsiaochuan/hsiaochuan-data/MCD_VIRAL/bag"
-GT = "/media/hsiaochuan/hsiaochuan-data/MCD_VIRAL/ground_truth"
-bags = [
-    "ntu_day_02",
-]
-config = "../config/gp/mcd_viral_atv.yaml"  # handheld bags (kth, tuhh): mcd_viral_handheld.yaml
-
-
-def ensure_roscore():
-    """The node and rviz need a master: start roscore when none answers."""
-    if subprocess.run(["rosnode", "list"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-        return None
-    core = subprocess.Popen(["roscore"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(3)
-    return core
+REPO = Path(__file__).resolve().parents[1]
+DATA = Path("/media/hsiaochuan/hsiaochuan-data")
+GP_BIN = REPO / "build/run_gp"
+# T_Body_Prism translation from NTU VIRAL calibration/leica_prism.yaml.
+NTU_PRISM_LEVER = (-0.293656, -0.012288, -0.273095)
 
 
-core = ensure_roscore()
-rviz = subprocess.Popen(["rviz", "-d", "../rviz_cfg/loam_livox.rviz"],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-for bag in bags:
-    out = f"{DATA}/{bag}_gp_result"
-    os.makedirs(out, exist_ok=True)
-    # run_gp sleeps --scan_wait_ms (default 50) after each scan so rviz keeps up
-    subprocess.run([GP_BIN, "--config_file", config, "--bag_file", f"{DATA}/{bag}.bag", "--output_dir", out])
-    traj, gt = os.path.join(out, "traj_log.txt"), os.path.join(GT, bag + ".txt")
-    if os.path.exists(traj) and os.path.exists(gt):
-        print(f"{bag} ATE {SLAMTestRunner.evaluate_ate(None, gt, traj):.3f}", flush=True)
-if core is not None:
-    core.terminate()
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--datasets", nargs="+", choices=("mcd_viral", "hilti_2023", "ntu_viral", "hrmc"),
+                        default=["mcd_viral"])
+    parser.add_argument("--sequences", nargs="+", help="Bag names without .bag")
+    parser.add_argument("--mode", choices=("lo", "lio"), default="lio")
+    parser.add_argument("--data-root", type=Path, default=DATA)
+    parser.add_argument("--output-root", type=Path, default=REPO / "result/test_results/gp")
+    parser.add_argument("--start", type=float, default=0.0)
+    parser.add_argument("--duration", type=float, default=-1.0, help="-1 replays the full bag")
+    parser.add_argument("--if_rviz", action="store_true")
+    args = parser.parse_args()
+
+    mcd = args.data_root / "MCD_VIRAL"
+    hilti = args.data_root / "hilti2023"
+    ntu = args.data_root / "ntu_viral"
+    hrmc = args.data_root / "HRMC_rosbag1"
+    suffix = "_lo" if args.mode == "lo" else ""
+    datasets = {
+        "mcd_viral": (mcd / "bag", mcd / "ground_truth", {
+            "ntu_*.bag": f"mcd_viral_atv{suffix}.yaml",
+            "kth_*.bag": f"mcd_viral_handheld{suffix}.yaml",
+            "tuhh_*.bag": f"mcd_viral_handheld{suffix}.yaml",
+        }),
+        "hilti_2023": (hilti, hilti / "groundtruth", {
+            "site*_handheld_*.bag": "hilti_2023_handheld_lo.yaml",
+        }),
+        "ntu_viral": (ntu, ntu / "groundtruth", {"*.bag": "ntu_viral_lo.yaml"}),
+        "hrmc": (hrmc, hrmc / "groundtruth", {"run_*.bag": f"hrmc_robosense{suffix}.yaml"}),
+    }
+    if args.mode == "lio" and set(args.datasets) - {"mcd_viral", "hrmc"}:
+        parser.error("--mode lio is only supported for mcd_viral and hrmc")
+    if not GP_BIN.is_file():
+        parser.error(f"Build {GP_BIN} first")
+
+    selected = set(args.sequences or [])
+    runs = []
+    for dataset in dict.fromkeys(args.datasets):
+        bags, truth, configs = datasets[dataset]
+        for pattern, config in configs.items():
+            for bag in sorted(bags.resolve().glob(pattern)):
+                if not selected or bag.stem in selected:
+                    runs.append((dataset, bag, truth / f"{bag.stem}.txt", config))
+    missing = selected - {bag.stem for _, bag, _, _ in runs}
+    if missing:
+        parser.error("Unknown sequences: " + ", ".join(sorted(missing)))
+    if not runs:
+        parser.error("No bags found for the selected datasets")
+
+    args.output_root.mkdir(parents=True, exist_ok=True)
+    batch = Path(tempfile.mkdtemp(prefix="run-", dir=args.output_root.resolve()))
+    print(f"Results: {batch}", flush=True)
+    runner = SLAMTestRunner()
+    core = rviz = None
+    failed = False
+    try:
+        quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            ready = subprocess.run(["rosnode", "list"], timeout=2, **quiet).returncode == 0
+        except subprocess.TimeoutExpired:
+            ready = False
+        if not ready:
+            core = subprocess.Popen(["roscore"], **quiet)
+            time.sleep(3)
+        if args.if_rviz:
+            rviz = subprocess.Popen(["rviz", "-d", str(REPO / "rviz_cfg/loam_livox.rviz")], **quiet)
+
+        for dataset, bag, gt, config in runs:
+            out = batch / dataset / bag.stem
+            out.mkdir(parents=True)
+            log = out / "run.log"
+            traj = out / "traj_log.txt"
+            print(f"{dataset}/{bag.stem}  {config}", flush=True)
+            try:
+                with log.open("w") as stream:
+                    subprocess.run(
+                        [str(GP_BIN), "--config_file", str(REPO / "config/gp" / config),
+                         "--bag_file", str(bag), "--output_dir", str(out),
+                         "--start", str(args.start), "--duration", str(args.duration),
+                         "--scan_wait_ms", "50" if args.if_rviz else "0"],
+                        cwd=REPO, stdout=stream, stderr=subprocess.STDOUT, check=True,
+                    )
+                if not traj.is_file() or traj.stat().st_size == 0:
+                    raise ValueError("No trajectory produced")
+                if gt.is_file():
+                    lever = NTU_PRISM_LEVER if dataset == "ntu_viral" else None
+                    print(f"  ATE {runner.evaluate_ate(str(gt), str(traj), lever_arm=lever):.3f} m", flush=True)
+                else:
+                    print("  Ground truth unavailable", flush=True)
+            except (subprocess.CalledProcessError, EvoException, OSError, ValueError) as exc:
+                print(f"  {exc}. Log: {log}", flush=True)
+                failed = True
+    finally:
+        for process in (rviz, core):
+            if process is not None and process.poll() is None:
+                process.terminate()
+    return int(failed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

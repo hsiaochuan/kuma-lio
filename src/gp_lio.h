@@ -23,9 +23,7 @@
 // The recursive Gaussian-process LiDAR-inertial estimator of doc gp_recursive_estimator.pdf, Scheme C (Section 8):
 // the state is the pair of GP nodes bracketing the current window, attitude written as rotation increments from a
 // frozen anchor, so the whole state is Euclidean and an additive IEKF updates it; the anchor's uncertainty is dropped
-// at every shift (as RESPLE). The map is the adaptive voxel map of a LiDAR-only sliding-window BA (src/local_ba.h):
-// every lba.frame_dt the registered points become a BA frame at the end node, and after each BA the newest frame's
-// position and attitude enter one Kalman update as an observation of the end node.
+// at every shift (as RESPLE). Registered points are stored in the adaptive non-recursive OctoMap.
 //   priors: position WNOJ (quintic Hermite bridge), attitude local WNOA (cubic Hermite bridge), biases random walk.
 //   window k = [t_{k-1}, t_k): every LiDAR point and IMU sample in it is a function of the two nodes through the GP
 //   interpolation; after the update node k-1 is dropped (its attitude becomes the anchor) and node k+1 is predicted.
@@ -38,7 +36,6 @@
 #include "common_lib.h"
 #include "eigen_type.h"
 #include "gp_param.h"
-#include "local_ba.h"
 #include "time_profiler.h"
 #include "timer.h"
 
@@ -99,7 +96,6 @@ struct GpPointData {
     double z;  // residual h(x)
     Mat3 body_cov;   // covariance of point_body (range and beam direction errors)
     Mat3 world_cov;  // of point_world, with the attitude it was registered with
-    Mat3 state_cov;  // of point_world from the window prior (J P J^T)
     double r_var;    // variance of the point-to-plane residual (Voxel-SLAM: w_pt + plane + point)
     gp::Row42 H;
     bool if_valid = false;  // matched to a map plane
@@ -149,16 +145,14 @@ class GP_LIO {
     std::shared_ptr<GpParam> param;
     Vec3 gravity = Vec3(0, 0, GRAVITY_NORM);  // a_world + gravity is the specific force in the world frame
 
-    // the local map, Match() queries its planes: ba_enable, LiDAR-only BA over lba.frame_dt frames; else CTE-MLO's
-    std::unique_ptr<LocalBA> lba;
+    // Match() queries the active planes in this map.
     std::unique_ptr<OctoMap> octo_map;
     Eigen::aligned_deque<GpPointData> pt_meas;
     Eigen::aligned_deque<GpImuData> imu_meas;
 
    private:
     friend struct GpLioTest;  // the finite-difference Jacobian check
-    // first: also the state covariance of every point (J P_prior J^T), kept for the later iterations
-    int Match(const gp::Mat42& P_prior, bool first);
+    int Match();
     void IterativeUpdate();
     // builds N = H^T W H and b = H^T W r at the current estimate; returns the number of LiDAR rows used
     int BuildSystem(const gp::Mat42& P_prior, gp::Mat42& N, gp::Vec42& b);
@@ -174,12 +168,6 @@ class GP_LIO {
     double dt_s = 0.0;
     int64_t num_window_ = 0;
 
-    // The window's registered points accumulate; once they span lba.frame_dt they go into the BA as one frame at
-    // the end node (body frame there), and when the BA ran its newest pose is an observation of the end node
-    // (AlignToBA: position + attitude, one Kalman update).
-    void UpdateLocalBA();
-    void AlignToBA(const LbaState& ba);
-    std::vector<LbaPoint> lba_points_;  // world frame, since the last cut
-    int64_t lba_last_cut_ns_ = -1;
+    void InsertMapPoints();
 };
 }  // namespace kuma_lio

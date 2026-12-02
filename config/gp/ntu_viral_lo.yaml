@@ -25,6 +25,9 @@ gp:
   ds_scan_voxel: 0.0
   ds_window_voxel: 0.1
   w_pt: 0.01
+  range_err: 0.02
+  angle_err: 0.05
+  map_pose_var: 1.0e-4
   max_residual: 0.5
   imu_acc_chi2: 11.345
   qc_pos: 0.05

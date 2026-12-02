@@ -25,6 +25,9 @@ gp:
   ds_scan_voxel: 0.0
   ds_window_voxel: 0.2
   w_pt: 0.001
+  range_err: 0.02
+  angle_err: 0.05
+  map_pose_var: 1.0e-4
   max_residual: 0.5
   map_min_matches: 10  # Skip map insertion when the final update uses fewer LiDAR matches.
   imu_acc_chi2: 11.345
