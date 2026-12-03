@@ -11,7 +11,7 @@ import datetime
 import time
 import argparse
 from dataclasses import dataclass, field
-from typing import List, Dict, Tuple
+from typing import List, Dict, Optional, Tuple
 from pathlib import Path
 from enum import Enum
 import shutil
@@ -21,7 +21,7 @@ import re
 _EVO_DIR = str(Path(__file__).resolve().parent.parent / "third_party" / "evo")
 if _EVO_DIR not in sys.path:
     sys.path.insert(0, _EVO_DIR)
-from evo.core import metrics, sync
+from evo.core import metrics, sync, transformations
 from evo import main_ape
 from evo.tools import file_interface
 
@@ -340,9 +340,12 @@ class SLAMTestRunner:
             print("Fail to evaluate the ATE RMSE")
         return result
 
-    def evaluate_ate(self, ground_truth_fname: str, traj_fname: str) -> float:
+    def evaluate_ate(self, ground_truth_fname: str, traj_fname: str, *,
+                     lever_arm: Optional[Tuple[float, float, float]] = None) -> float:
         traj_ref = file_interface.read_tum_trajectory_file(ground_truth_fname)
         traj_est = file_interface.read_tum_trajectory_file(traj_fname)
+        if lever_arm is not None:
+            traj_est.transform(transformations.translation_matrix(lever_arm), right_mul=True)
         traj_ref, traj_est = sync.associate_trajectories(traj_ref, traj_est, max_diff=0.05)
         result = main_ape.ape(traj_ref, traj_est, metrics.PoseRelation.translation_part, align=True)
         return result.stats["rmse"]

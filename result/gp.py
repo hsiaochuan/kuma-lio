@@ -1,4 +1,4 @@
-"""Run GP odometry on MCD VIRAL, Hilti 2023 handheld, and NTU VIRAL bags."""
+"""Run GP odometry on the supported local rosbag datasets."""
 
 import argparse
 from pathlib import Path
@@ -19,14 +19,14 @@ NTU_PRISM_LEVER = (-0.293656, -0.012288, -0.273095)
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--datasets", nargs="+",
-                        choices=("mcd_viral", "hilti_2023", "ntu_viral", "i2nav_robot"),
+                        choices=("mcd_viral", "mcd_viral_ouster", "hilti_2023", "ntu_viral", "i2nav_robot"),
                         default=["mcd_viral"])
     parser.add_argument("--sequences", nargs="+", help="Bag names without .bag")
     parser.add_argument("--mode", choices=("lo", "lio"), default="lo")
     parser.add_argument("--data-root", type=Path, default=DATA)
     parser.add_argument("--output-root", type=Path, default=REPO / "result/test_results/gp")
     parser.add_argument("--start", type=float, default=0.0)
-    parser.add_argument("--duration", type=float, default=-1.0, help="-1 replays the full bag")
+    parser.add_argument("--duration", type=float, default=20.0, help="-1 replays the full bag")
     parser.add_argument("--if_rviz", action="store_true")
     args = parser.parse_args()
 
@@ -34,6 +34,7 @@ def main():
     hilti = args.data_root / "hilti2023"
     ntu = args.data_root / "ntu_viral"
     i2nav = args.data_root / "inav-robot"
+    mcd_viral_ouster = args.data_root / "MCD_VIRAL/raw/ouster"
     suffix = "_lo" if args.mode == "lo" else ""
     datasets = {
         "mcd_viral": (mcd / "bag", mcd / "ground_truth", {
@@ -46,11 +47,10 @@ def main():
         }),
         "ntu_viral": (ntu, ntu / "groundtruth", {"*.bag": "ntu_viral_lo.yaml"}),
         "i2nav_robot": (i2nav, i2nav / "groundtruth", {"*.bag": f"i2nav_robot{suffix}.yaml"}),
+        "mcd_viral_ouster": (mcd_viral_ouster, mcd_viral_ouster / "groundtruth", {
+            "tuhh_*.bag": f"mcd_viral_ouster_handheld{suffix}.yaml"
+        }),
     }
-    if args.mode == "lio" and set(args.datasets) - {"mcd_viral", "hrmc"}:
-        parser.error("--mode lio is only supported for mcd_viral and hrmc")
-    if not GP_BIN.is_file():
-        parser.error(f"Build {GP_BIN} first")
 
     selected = set(args.sequences or [])
     runs = []

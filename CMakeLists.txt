@@ -137,6 +137,7 @@ endforeach()
 
 add_executable(run_gp
         app/run_gp.cc
+        src/gp_model.cc
         src/gp_mapping.cc
         src/gp_lio.cpp
         src/local_ba.cpp

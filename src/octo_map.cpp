@@ -78,7 +78,7 @@ Mat6 PlaneCovariance(const Vec3& center, const Mat3& U, const Vec3& eig, int n, 
 OctoMap::Root::Root(int max_layer) : layers(max_layer + 1) {
     for (int layer = 0, node_cnt = 1; layer <= max_layer; ++layer, node_cnt *= 8)
         layers[layer].resize(node_cnt);
-    layers[0][0].exists = true;
+    layers[0][0] = std::make_unique<Node>();
 }
 
 OctoMap::OctoMap(const OctoMapParam& param) : param_(param) {
@@ -99,11 +99,11 @@ void OctoMap::Insert(const std::vector<OctoPoint>& points) {
         std::unique_ptr<Root>& root = map_[loc];
         if (!root) {
             root = std::make_unique<Root>(param_.max_layer);
-            Node& node = root->layers[0][0];
+            Node& node = *root->layers[0][0];
             node.center = (Vec3(loc.x, loc.y, loc.z) + Vec3::Constant(0.5)) * param_.root_voxel;
             node.quarter = param_.root_voxel / 4.0;
         }
-        root->layers[0][0].points.push_back(point);
+        root->layers[0][0]->points.push_back(point);
         if (!root->touched) {
             root->touched = true;
             touched_roots.push_back(root.get());
@@ -129,10 +129,10 @@ void OctoMap::RefitRoot(Root* root) const {
     // The former recursive pre-order traversal is equivalent to this
     // level-major pass because nodes only pass pending points downward.
     for (int layer = 0; layer <= param_.max_layer; ++layer) {
-        std::vector<Node>& nodes = root->layers[layer];
+        auto& nodes = root->layers[layer];
         for (int i = 0; i < static_cast<int>(nodes.size()); ++i) {
-            Node& node = nodes[i];
-            if (!reach_nodes[layer][i] || !node.exists) continue;
+            if (!reach_nodes[layer][i]) continue;
+            Node& node = *nodes[i];
 
             if (static_cast<int>(node.points.size()) + node.n < param_.min_points) continue;
             for (const OctoPoint& point : node.points) {
@@ -166,19 +166,19 @@ void OctoMap::RefitRoot(Root* root) const {
                 int xyz[3];
                 for (int k = 0; k < 3; ++k) xyz[k] = p[k] > node.center[k] ? 1 : 0;
                 const int octant = 4 * xyz[0] + 2 * xyz[1] + xyz[2];
-                Node& child = root->layers[layer + 1][8 * i + octant];
-                if (!child.exists) {
-                    child.exists = true;
+                auto& child = root->layers[layer + 1][8 * i + octant];
+                if (!child) {
+                    child = std::make_unique<Node>();
                     for (int k = 0; k < 3; ++k)
-                        child.center[k] = node.center[k] + (2 * xyz[k] - 1) * node.quarter;
-                    child.quarter = node.quarter / 2.0;
+                        child->center[k] = node.center[k] + (2 * xyz[k] - 1) * node.quarter;
+                    child->quarter = node.quarter / 2.0;
                 }
-                child.points.push_back(point);
+                child->points.push_back(point);
             }
             std::vector<OctoPoint>().swap(node.points);
             for (int octant = 0; octant < 8; ++octant) {
                 const int child_idx = 8 * i + octant;
-                if (root->layers[layer + 1][child_idx].exists) reach_nodes[layer + 1][child_idx] = true;
+                if (root->layers[layer + 1][child_idx]) reach_nodes[layer + 1][child_idx] = true;
             }
         } // for node
     } // for layer

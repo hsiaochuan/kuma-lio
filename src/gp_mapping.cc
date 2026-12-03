@@ -376,6 +376,8 @@ void GpMapping::Savetrajectory() {
         LOG(WARNING) << "could not write " << output_dir << "/timing.txt";
 }
 
-void GpMapping::Finish() { bag_.close(); }
+void GpMapping::Finish() {
+    bag_.close();
+}
 
 }  // namespace kuma_lio

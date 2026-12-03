@@ -1,0 +1,57 @@
+# LiDAR-only GP on CTE-MLO's local map (no IMU, no BA). Point input, windows, downsampling, point weight and the
+# initial covariance are CTE-MLO's (benchmark_methods/configs/ctemlo/mcd*.yaml); qc_pos / qc_rot are the GP's own
+common:
+  lid_topic: "/os_cloud_node/points"
+  imu_topic: "/vn200/imu"
+  imu_enable: false  # LiDAR-only
+  ba_enable: false  # CTE-MLO's local map (octo_map:), no BA
+  acc_ratio: false
+  lidar_time_offset: 0
+
+num_threads: 4
+lidar_type: OUSTER
+# Livox points are dropped when any bit of this mask is set in their tag: 32 drops return numbers 2 and 3 only (FAST-LIO's rule); unused for other lidars
+livox_tag_mask: 0  # CTE-MLO avia_handler: every return
+blind: 1.0  # CTE-MLO preprocess/blind
+point_filter_num: 1  # CTE-MLO preprocess/point_filter_num
+det_range: 1000.0  # CTE-MLO has no range cut
+extrin_t_il: [0.02, 0.0, 0.037]  # CTE-MLO mapping/extrinsic_T
+extrin_R_il: [1.000, 0.000, 0.000,
+              0.000, -1.000, 0.000,
+              0.000, 0.000, -1.000]
+bag_save_en: false
+gp:
+  node_hz: 100  # CTE-MLO mapping/rate: 10 ms windows
+  ds_scan_voxel: 0.0  # off: CTE-MLO downsamples each window
+  ds_window_voxel: 0.2  # CTE-MLO filter_size_surf, VoxelGrid centroid per window
+  w_pt: 0.01  # CTE-MLO mapping/pc_cov, the variance of every match [m^2]
+  uncertainty_scale: 0.25  # blend between constant and scan-normalized covariance weights
+  range_err: 0.02
+  angle_err: 0.05
+  map_pose_var: 1.0e-4
+  max_residual: 0.5    # a matched point is used when |point-to-plane| < this or the prior pins it (H P H^T < w_pt) [m]
+  imu_acc_chi2: 11.345  # accelerometer chi-square gate, 3 dof (11.345 = 99%)
+  # motion priors (the only motion hyperparameters): PSDs of jerk and angular acceleration, bias random walks
+  qc_pos: 0.05  # [m^2/s^5] 6 short MCD bags vs CTE-MLO: 0.05/0.05 wins 4, ties 2 (sum 4.69 vs 6.72); 0.005 diverges on 3
+  qc_rot: 0.05  # [rad^2/s^3] (CTE-MLO's acc/gyr_cov 0.5 per 10 ms step is 0.005)
+  qc_bg: 0.0      # RESPLE has no bias random walk
+  qc_ba: 0.0
+  # prior of the first node (start at rest, attitude from gravity)
+  P0_rot: 0.001  # CTE-MLO KFProcess::init
+  P0_omega: 0.01  # CTE-MLO KFProcess::init
+  P0_pos: 0.01  # CTE-MLO KFProcess::init
+  P0_vel: 0.01  # CTE-MLO KFProcess::init
+  P0_acc: 0.01  # CTE-MLO KFProcess::init
+  cov_bg: [1.0e-3, 1.0e-3, 1.0e-3]  # RESPLE has 0.2: the GP then lets the bias absorb a LiDAR-driven spin at rest (kth_night_05 diverged)
+  cov_ba: [0.2, 0.2, 0.2]
+  # per-sample IMU noise variances (RESPLE's)
+  cov_acc: [0.25, 0.25, 0.25]  # 1.0 (RESPLE's) with the BA map: z drift on kth_day_06; 0.1 worse
+  cov_gyro: [0.1, 0.1, 0.1]
+
+octo_map:
+  root_voxel: 1.5      # [m] root_surf_voxel_size
+  max_layer: 2
+  min_points: 5
+  planar_ratio: 6.0    # plane when lambda_1 / lambda_0 >= this ...
+  planar_eig: 0.05     # ... or lambda_0 < this [m^2]
+  max_dist: 0.5        # [m] point-to-plane distance of a match

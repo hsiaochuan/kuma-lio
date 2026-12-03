@@ -75,7 +75,6 @@ class OctoMap {
    private:
     struct Node {
         EIGEN_MAKE_ALIGNED_OPERATOR_NEW
-        bool exists = false;
         Vec3 center = Vec3::Zero();  // of the node's cube
         double quarter = 0.0;        // a quarter of its edge
         Vec3 sum = Vec3::Zero();
@@ -90,10 +89,8 @@ class OctoMap {
     };
     struct Root {
         explicit Root(int max_layer);
-        // Complete, level-major octree storage: layer l has 8^l slots and
-        // child(octant) = 8 * parent + octant. Only slots with exists=true
-        // have ever received a point.
-        std::vector<std::vector<Node>> layers;
+        // Each level has 8^l slots in traversal order. Only occupied slots own nodes.
+        std::vector<std::vector<std::unique_ptr<Node>>> layers;
         std::vector<Plane> planes;  // every plane of the tree, refit on each update
         bool touched = false;
     };

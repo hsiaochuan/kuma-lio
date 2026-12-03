@@ -21,7 +21,7 @@
 // SOFTWARE.
 
 // run_gp: the recursive Gaussian-process LIO (src/gp_lio.*, doc gp_recursive_estimator.pdf, Scheme C) on the voxel
-// map of a LiDAR-only local BA, offline from a rosbag.  No loop closure, no camera, no GNSS.
+// map, offline from a rosbag.
 // Config: config/gp/*.yaml.
 
 #include <gflags/gflags.h>
@@ -201,8 +201,8 @@ int main(int argc, char **argv) {
     reader.join();
 
     LOG(INFO) << "Finish bag iteration";
-    mapping->Finish();
     mapping->Savetrajectory();
+    mapping->Finish();
 
     return 0;
 }
