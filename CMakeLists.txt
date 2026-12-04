@@ -140,7 +140,7 @@ add_executable(run_gp
         src/gp_model.cc
         src/gp_mapping.cc
         src/gp_lio.cpp
-        src/local_ba.cpp
+        src/gp_ba.cpp
         src/octo_map.cpp
         src/pointcloud_preprocess.cc
         src/pose3.cpp
@@ -157,6 +157,10 @@ target_link_libraries(run_gp
         yaml-cpp
         gflags
         )
+
+# simulation after arXiv:2307.00637 Sec. V-C: the GP two-node filter vs CTE-MLO's single-state filter (Eigen only)
+add_executable(gp_case_study app/gp_case_study.cc)
+target_link_libraries(gp_case_study gflags)
 
 # pose graph optimization: its own library and executable, nothing here depends on the odometry;
 # the odometry library links it for the coupled loop closure (src/loop_closure.cpp)

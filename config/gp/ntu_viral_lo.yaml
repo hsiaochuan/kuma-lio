@@ -46,22 +46,20 @@ gp:
 
 lba:
   win_size: 10
-  frame_dt: 0.1
-  voxel_size: 1.0
-  plane_eigen_ratio: 0.1
-  min_plane_size: 0.1
-  clutter_points: 30
-  min_points: 5
-  max_fix_points: 30
-  max_iter: 5
-  sigma_num: 4
-  pose_var: 1.0e-4
-  range_err: 0.02
-  angle_err: 0.05
-  map_range: 200.0
-  optimize: true
-  fb_std_pos: 0.02
-  fb_std_ort: 0.01
+  frame_dt: 0.05             # [s] a BA frame (and a BA run) once the front end has accumulated this much
+  voxel_size: 2.0            # [m] root voxel (as octo_map root_voxel)
+  max_layer: 2               # octree depth below the root
+  min_points: 5              # a node with fewer points waits for more
+  planar_ratio: 6.0          # plane when lambda_1 / lambda_0 >= this ...
+  planar_eig: 0.05           # ... or lambda_0 < this [m^2]
+  max_dist: 0.5              # [m] point-to-plane distance of a match
+  max_fix_points: 100        # a node stops taking marginalized points beyond this (Voxel-SLAM max_points)
+  ba_plane_ratio: 0.12       # a plane enters the BA when lambda_0 / lambda_1 <= this (Voxel-SLAM tras_opt)
+  max_iter: 5                # LM iterations per BA
+  pose_var: 1.0e-4           # [m^2] added to every window point's covariance
+  optimize: true             # false: the voxel map only (no BA, no feedback)
+  fb_std_pos: 0.01           # endpoint position feedback regularisation [m]
+  fb_std_ort: 0.01           # endpoint attitude feedback regularisation [rad]
 
 octo_map:
   root_voxel: 2.0

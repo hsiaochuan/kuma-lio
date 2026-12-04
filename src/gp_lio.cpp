@@ -65,9 +65,30 @@ void UniformSample(PointCloud& cloud, double leaf) {
 
 void GP_LIO::Init() {
     dt_s = NS_TO_S(static_cast<double>(param->dt_ns));
+    if (param->ba_enable_) {
+        gp_ba_ = std::make_unique<GpBA>(param->ba);
+        const auto knots = std::max<int64_t>(1, std::llround(param->ba.frame_dt / dt_s));
+        frame_period_ns_ = knots * param->dt_ns;
+        LOG(INFO) << "GpBA map, frame period [ns] " << frame_period_ns_ << ", window " << param->ba.win_size
+                  << ", optimize " << param->ba_optimize;
+        return;
+    }
     octo_map = std::make_unique<OctoMap>(param->octo_map);
     LOG(INFO) << "OctoMap: root voxel " << param->octo_map.root_voxel << " layers " << param->octo_map.max_layer
               << " match within " << param->octo_map.max_dist << " m";
+}
+
+void GP_LIO::SeedMap(const std::vector<Vec3>& world_points) {
+    const double init_var_s = param->range_err * param->range_err + param->map_pose_var;
+    if (gp_ba_) {
+        gp_ba_->InitMap(world_points, init_var_s);
+        return;
+    }
+    std::vector<OctoPoint> init_map_points;
+    init_map_points.reserve(world_points.size());
+    const Mat3 init_var = init_var_s * Mat3::Identity();
+    for (const Vec3& p : world_points) init_map_points.push_back(OctoPoint{p, init_var});
+    octo_map->Insert(init_map_points);
 }
 
 void GP_LIO::PredictNode(const Vec21& xk, Vec21& xn, Mat21& F, Mat21& GQGt) const {
@@ -134,6 +155,7 @@ void GP_LIO::InitState(const Eigen::Quaterniond& R0, int64_t t0_ns, const Vec3& 
     t_prev_ns = t0_ns;
     t_cur_ns = t0_ns + param->dt_ns;
     num_window_ = 0;
+    last_frame_ns_ = t0_ns;
 }
 
 void GP_LIO::Shift() {
@@ -269,7 +291,10 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
         pt.world_cov = it.R * pt.body_cov * it.R.transpose();
     }
     const double t_update = timer.ElapsedMiniSeconds(true);
-    InsertMapPoints();
+    if (gp_ba_)
+        UpdateBAFrame();
+    else
+        InsertMapPoints();
     const double t_map = timer.ElapsedMiniSeconds(true);
     TimeProfiler::Instance().Add("gp/update", t_update + t_map);
     VLOG(1) << "time [ms]: update " << t_update << " map " << t_map << " points " << pt_meas.size();
@@ -278,6 +303,60 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
                   << x.segment<3>(NX + kBg).transpose() << " ba " << x.segment<3>(NX + kBa).transpose() << " (std "
                   << P.block<3, 3>(NX + kBa, NX + kBa).diagonal().cwiseSqrt().transpose() << ")";
     }
+}
+
+// Accumulate the registered points of every window; once frame_dt is covered, the accumulated points become one
+// BA frame at the current end node: inserted into the map, then the BA runs and corrects the GP state.
+void GP_LIO::UpdateBAFrame() {
+    for (const auto& pt : pt_meas) ba_points_.push_back({pt.point_world, pt.world_cov});
+    if (t_cur_ns - last_frame_ns_ < frame_period_ns_) return;
+    Timer timer;
+    const Eigen::Isometry3d end = NodePose(1);
+    BaPose odom;
+    odom.R = end.linear();
+    odom.p = end.translation();
+    // world -> body frame of the end node
+    const Mat3 Rt = odom.R.transpose();
+    for (auto& pt : ba_points_) {
+        pt.p = Rt * (pt.p - odom.p);
+        pt.var = Rt * pt.var * odom.R;
+    }
+    gp_ba_->AddFrame(t_cur_ns, odom, std::move(ba_points_), param->ba_optimize);
+    ba_points_.clear();
+    last_frame_ns_ = t_cur_ns;
+    const BaPose& updated = gp_ba_->Newest();
+    if (param->ba_optimize && (updated.p != odom.p || updated.R != odom.R)) {
+        CorrectFromBA(updated);
+        for (auto& pt : pt_meas) {
+            Interp it;
+            Interpolate(pt.coeff, it, false);
+            pt.point_world = it.R * pt.point_body + it.p;
+            pt.world_cov = it.R * pt.body_cov * it.R.transpose();
+        }
+    }
+    TimeProfiler::Instance().Add("gp/lba_frame", timer.ElapsedMiniSeconds());
+}
+
+void GP_LIO::CorrectFromBA(const BaPose& refined) {
+    const Eigen::Isometry3d end = NodePose(1);
+    Eigen::AngleAxisd aa(end.linear().transpose() * refined.R);
+    const Vec3 angle = aa.angle() * aa.axis();
+    Eigen::Matrix<double, 6, 1> innovation;
+    innovation << refined.p - end.translation(), angle;
+    // Both additive rotation increments contribute to the physical endpoint orientation.
+    Eigen::Matrix<double, 6, NY> H = Eigen::Matrix<double, 6, NY>::Zero();
+    H.block<3, 3>(0, NX + kP).setIdentity();
+    const Vec3 right = x.segment<3>(NX + kPhi);
+    const Mat3 inverse_left = JrInv(-angle);
+    H.block<3, 3>(3, kPhi) = inverse_left * Exp(-right) * Jr(x.segment<3>(kPhi));
+    H.block<3, 3>(3, NX + kPhi) = inverse_left * Jr(right);
+    const Eigen::Matrix<double, NY, 6> cross = P * H.transpose();
+    Eigen::Matrix<double, 6, 6> S = H * cross;
+    S.diagonal().head<3>().array() += param->fb_std_pos * param->fb_std_pos;
+    S.diagonal().tail<3>().array() += param->fb_std_ort * param->fb_std_ort;
+    // Regularised mean adjustment in the current additive GP chart. The clouds have
+    // already entered the IEKF, so do not contract P as for an independent observation.
+    x += cross * S.ldlt().solve(innovation);
 }
 
 void GP_LIO::InsertMapPoints() {
@@ -299,7 +378,19 @@ int GP_LIO::Match() {
         pt.point_world = it.R * pt.point_body + it.p;
         const Mat3 var_meas = it.R * pt.body_cov * it.R.transpose();
         OctoPlaneHit hit;
-        if (octo_map->Query(pt.point_world, &hit)) {
+        bool matched;
+        if (gp_ba_) {
+            BaHit plane;
+            matched = gp_ba_->Query(pt.point_world, &plane);
+            if (matched) {
+                hit.normal = plane.normal;
+                hit.d = plane.d;
+                hit.plane_sigma = plane.plane_sigma;
+            }
+        } else {
+            matched = octo_map->Query(pt.point_world, &hit);
+        }
+        if (matched) {
             pt.if_valid = true;
             pt.ppl_normal = hit.normal;
             pt.ppl_d = hit.d;

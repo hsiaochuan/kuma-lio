@@ -27,6 +27,7 @@
 
 #include "common_lib.h"
 #include "octo_map.h"
+#include "gp_ba.h"
 #include "pointcloud_preprocess.h"
 #include "pose3.h"
 
@@ -41,12 +42,17 @@ T GpKey(const YAML::Node& node, const char* key) {
 }
 inline Vec3 GpVec3(const YAML::Node& node, const char* key) { return VecFromArray(GpKey<std::vector<double>>(node, key)); }
 
-// The config of run_gp (config/gp/*.yaml): sensors, GP filter (`gp:`), and OctoMap (`octo_map:`).
+// The config of run_gp (config/gp/*.yaml): sensors, GP filter (`gp:`), and local mapping (`octo_map:`, `lba:`).
 class GpParam {
    public:
     std::string lidar_topic_;
     std::string imu_topic_;
     bool imu_enable_;  // false: LiDAR-only, the IMU topic is not read and no IMU factor enters the update
+    bool ba_enable_ = false;
+    GpBaParam ba;  // `lba:` block, read when ba_enable
+    bool ba_optimize = true;
+    double fb_std_pos = 0.01;  // regularisation scales for the end-pose feedback [m, rad]
+    double fb_std_ort = 0.01;
     bool acc_ratio_;
     double lidar_time_offset_;
 
@@ -105,6 +111,7 @@ class GpParam {
             lidar_topic_ = GpKey<std::string>(common, "lid_topic");
             imu_topic_ = GpKey<std::string>(common, "imu_topic");
             imu_enable_ = GpKey<bool>(common, "imu_enable");
+            ba_enable_ = common["ba_enable"].as<bool>(false);
             acc_ratio_ = GpKey<bool>(common, "acc_ratio");
             lidar_time_offset_ = GpKey<double>(common, "lidar_time_offset");
 
@@ -144,6 +151,29 @@ class GpParam {
             cov_ba = GpVec3(g, "cov_ba");
             cov_acc = GpVec3(g, "cov_acc");
             cov_gyro = GpVec3(g, "cov_gyro");
+
+            if (ba_enable_) {
+                const YAML::Node b = yaml["lba"];
+                ba.win_size = GpKey<int>(b, "win_size");
+                ba.frame_dt = GpKey<double>(b, "frame_dt");
+                ba.voxel_size = GpKey<double>(b, "voxel_size");
+                ba.max_layer = GpKey<int>(b, "max_layer");
+                ba.min_points = GpKey<int>(b, "min_points");
+                ba.planar_ratio = GpKey<double>(b, "planar_ratio");
+                ba.planar_eig = GpKey<double>(b, "planar_eig");
+                ba.max_dist = GpKey<double>(b, "max_dist");
+                ba.max_fix_points = GpKey<int>(b, "max_fix_points");
+                ba.ba_plane_ratio = GpKey<double>(b, "ba_plane_ratio");
+                ba.max_iter = GpKey<int>(b, "max_iter");
+                ba.pose_var = GpKey<double>(b, "pose_var");
+                ba.num_threads = num_threads;
+                ba_optimize = GpKey<bool>(b, "optimize");
+                fb_std_pos = GpKey<double>(b, "fb_std_pos");
+                fb_std_ort = GpKey<double>(b, "fb_std_ort");
+                CHECK_GT(fb_std_pos, 0.0);
+                CHECK_GT(fb_std_ort, 0.0);
+                CHECK_GT(ba.frame_dt, 0.0);
+            }
 
             const YAML::Node cm = yaml["octo_map"];
             octo_map.root_voxel = GpKey<double>(cm, "root_voxel");

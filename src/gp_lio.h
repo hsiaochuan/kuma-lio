@@ -23,7 +23,7 @@
 // The recursive Gaussian-process LiDAR-inertial estimator of doc gp_recursive_estimator.pdf, Scheme C (Section 8):
 // the state is the pair of GP nodes bracketing the current window, attitude written as rotation increments from a
 // frozen anchor, so the whole state is Euclidean and an additive IEKF updates it; the anchor's uncertainty is dropped
-// at every shift (as RESPLE). Registered points are stored in the adaptive non-recursive OctoMap.
+// at every shift (as RESPLE). Registered points go to OctoMap or the GpBA map (src/gp_ba.h), selected by ba_enable.
 //   priors: position WNOJ (quintic Hermite bridge), attitude local WNOA (cubic Hermite bridge), biases random walk.
 //   window k = [t_{k-1}, t_k): every LiDAR point and IMU sample in it is a function of the two nodes through the GP
 //   interpolation; after the update node k-1 is dropped (its attitude becomes the anchor) and node k+1 is predicted.
@@ -80,6 +80,7 @@ class GP_LIO {
     static constexpr int kMinParallelPoints = 128;
 
     void Init();
+    void SeedMap(const std::vector<Vec3>& world_points);
     // the prior of node 0 at t0 (attitude R0 as the anchor, gyroscope bias bg0, everything else zero), then the
     // prediction of node 1
     void InitState(const Eigen::Quaterniond& R0, int64_t t0_ns, const Vec3& bg0);
@@ -101,8 +102,6 @@ class GP_LIO {
     std::shared_ptr<GpParam> param;
     Vec3 gravity = Vec3(0, 0, GRAVITY_NORM);  // a_world + gravity is the specific force in the world frame
 
-    // Match() queries the active planes in this map.
-    std::unique_ptr<OctoMap> octo_map;
     Eigen::aligned_deque<GpPointData> pt_meas;
     Eigen::aligned_deque<GpImuData> imu_meas;
 
@@ -124,6 +123,13 @@ class GP_LIO {
     double dt_s = 0.0;
     int64_t num_window_ = 0;
 
+    std::unique_ptr<OctoMap> octo_map;
+    std::unique_ptr<GpBA> gp_ba_;
+    int64_t frame_period_ns_ = 0, last_frame_ns_ = 0;
+    std::vector<BaPoint> ba_points_;  // world points registered since the last BA frame
+
     void InsertMapPoints();
+    void UpdateBAFrame();
+    void CorrectFromBA(const BaPose& refined);
 };
 }  // namespace kuma_lio

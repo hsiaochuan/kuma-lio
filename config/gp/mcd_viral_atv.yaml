@@ -2,7 +2,7 @@ common:
   lid_topic: "/livox/lidar"
   imu_topic: "/vn100/imu"
   imu_enable: true  # false: LiDAR-only (no IMU factors, start at identity attitude), needs gp.qc_pos 10 + qc_rot 1 (1e4 spins in the first window; 100/10 diverges on tuhh_night_09)
-  ba_enable: true  # true: LocalBA voxel map + LiDAR-only BA (lba:); false: CTE-MLO's local map (octo_map:), no BA
+  ba_enable: true  # true: GpBA voxel map + LiDAR-only BA (lba:, src/gp_ba.h); false: CTE-MLO's local map (octo_map:), no BA
   acc_ratio: false
   lidar_time_offset: 0
 
@@ -44,27 +44,23 @@ gp:
   # per-sample IMU noise variances (RESPLE's)
   cov_acc: [0.25, 0.25, 0.25]  # 1.0 (RESPLE's) with the BA map: z drift on kth_day_06; 0.1 worse
   cov_gyro: [0.1, 0.1, 0.1]
-# the local map: adaptive voxel map of a LiDAR-only sliding-window BA (src/local_ba.h), values of the old
-# config/resple voxel-map build. One frame per frame_dt; after every BA its newest pose is a position + attitude
-# observation of the end node (one Kalman update)
+# the local map: VoxelMap voxel map + LiDAR-only sliding-window BA (src/gp_ba.h). One frame per frame_dt; after every BA its newest pose softly corrects the joint GP window mean
 lba:
   win_size: 10
-  frame_dt: 0.1        # [s] a BA frame (and a BA run) once the front end has accumulated this much
-  voxel_size: 1.0
-  plane_eigen_ratio: 0.1
-  min_plane_size: 0.1
-  clutter_points: 30
-  min_points: 5
-  max_fix_points: 20
-  max_iter: 3
-  sigma_num: 3
-  pose_var: 1.0e-4
-  range_err: 0.02
-  angle_err: 0.05
-  map_range: 200.0
-  optimize: true       # false: the voxel map only (no BA, no BA observation)
-  fb_std_pos: 0.01     # [m] BA position observation
-  fb_std_ort: 0.01     # [rad] BA attitude observation; 0.002 pins the LiDAR-only BA's tilt over the IMU's (kth_day_06 z drift)
+  frame_dt: 0.05             # [s] a BA frame (and a BA run) once the front end has accumulated this much
+  voxel_size: 1.5            # [m] root voxel (as octo_map root_voxel)
+  max_layer: 2               # octree depth below the root
+  min_points: 5              # a node with fewer points waits for more
+  planar_ratio: 6.0          # plane when lambda_1 / lambda_0 >= this ...
+  planar_eig: 0.05           # ... or lambda_0 < this [m^2]
+  max_dist: 0.5              # [m] point-to-plane distance of a match
+  max_fix_points: 100        # a node stops taking marginalized points beyond this (Voxel-SLAM max_points)
+  ba_plane_ratio: 0.12       # a plane enters the BA when lambda_0 / lambda_1 <= this (Voxel-SLAM tras_opt)
+  max_iter: 3                # LM iterations per BA
+  pose_var: 1.0e-4           # [m^2] added to every window point's covariance
+  optimize: true             # false: the voxel map only (no BA, no feedback)
+  fb_std_pos: 0.01           # endpoint position feedback regularisation [m]
+  fb_std_ort: 0.01           # endpoint attitude feedback regularisation [rad]
 # ba_enable false: the local map of CTE-MLO (src/octo_map.h), values of its MCD config
 octo_map:
   root_voxel: 1.5      # [m] root_surf_voxel_size
