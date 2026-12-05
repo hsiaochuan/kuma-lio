@@ -314,7 +314,7 @@ int FastLio::SubFrameCount(const MeasureGroup& measures) const {
     return std::min(fp.sub_max, std::max(1, static_cast<int>(std::ceil(fp.sub_max * ratio))));
 }
 
-void FastLio::ProcessSubFrames(MeasureGroup& measures, int n) {
+void FastLio::ProcessSubFrames(MeasureGroup& measures, int N) {
     using MatN = FastLioState::MatN;
     using VecN = FastLioState::VecN;
     struct Node {
@@ -324,7 +324,7 @@ void FastLio::ProcessSubFrames(MeasureGroup& measures, int n) {
         MatN phi;                                 // error-state transition from the previous slice's end
         Eigen::aligned_vector<FastLioPoint> pts;  // body frame at the end of the slice
     };
-    Eigen::aligned_vector<Node> nodes(n);
+    Eigen::aligned_vector<Node> nodes(N);
     const FastLioParam& fast_opt = param->fast_lio_;
     const int64_t t0 = last_end_ns;
     const int64_t t1 = measures.mea_end_;
@@ -332,9 +332,9 @@ void FastLio::ProcessSubFrames(MeasureGroup& measures, int n) {
     size_t pi = 0, ii = 0;
     MeasureGroup slice;
     const bool tdcp_valid = tdcp_.valid;
-    for (int j = 0; j < n; ++j) {
-        const bool last = j == n - 1;
-        const int64_t tj = last ? t1 : t0 + (t1 - t0) * (j + 1) / n;
+    for (int j = 0; j < N; ++j) {
+        const bool last = j == N - 1;
+        const int64_t tj = last ? t1 : t0 + (t1 - t0) * (j + 1) / N;
         slice.imu_.clear();
         slice.lidar_->clear();
         slice.mea_end_ = tj;
@@ -348,7 +348,7 @@ void FastLio::ProcessSubFrames(MeasureGroup& measures, int n) {
         nodes[j].phi = phi_;
         nodes[j].prior = x;
         std::vector<Vec3> down = UniformSample(scan, fast_opt.down_size);
-        if (static_cast<int>(down.size()) < kMinScanPoints / n) down = UniformSample(scan, fast_opt.down_size / 2);
+        if (static_cast<int>(down.size()) < kMinScanPoints / N) down = UniformSample(scan, fast_opt.down_size / 2);
         SetPoints(down);
         tdcp_.valid = tdcp_valid && last;  // the epoch is at the frame end: its rows are the last slice's
         if (!points.empty()) {
@@ -363,38 +363,39 @@ void FastLio::ProcessSubFrames(MeasureGroup& measures, int n) {
     }
 
     // backward smoother (FR-LIO Eq. 12-14): the correction the last update made is pushed back through the slices
-    Eigen::aligned_vector<FastLioState> smooth(n);
-    smooth[n - 1] = nodes[n - 1].post;
-    MatN P_next = nodes[n - 1].post.cov;
-    for (int j = n - 2; j >= 0; --j) {
+    Eigen::aligned_vector<FastLioState> sm_states(N);
+    sm_states[N - 1] = nodes[N - 1].post;
+    MatN P_next = nodes[N - 1].post.cov;
+    for (int j = N - 2; j >= 0; --j) {
         const MatN& P_post = nodes[j].post.cov;
         const MatN& P_prior_next = nodes[j + 1].prior.cov;
         const MatN G = P_prior_next.ldlt().solve(nodes[j + 1].phi * P_post).transpose();  // P+ Phi^T (P-)^-1
-        const VecN dx = smooth[j + 1] - nodes[j + 1].prior;
-        smooth[j] = nodes[j].post;
-        smooth[j] += G * dx;
-        smooth[j].cov = P_post + G * (P_next - P_prior_next) * G.transpose();
-        P_next = smooth[j].cov;
+        const VecN dx = sm_states[j + 1] - nodes[j + 1].prior;
+        sm_states[j] = nodes[j].post;
+        sm_states[j] += G * dx;
+        sm_states[j].cov = P_post + G * (P_next - P_prior_next) * G.transpose();
+        P_next = sm_states[j].cov;
     }
 
     // the whole frame at the frame end, with the smoothed pose of every slice
-    x = smooth[n - 1];
+    x = sm_states[N - 1];
     const Mat3 Rt = x.R.transpose();
     Eigen::aligned_vector<FastLioPoint> all;
-    std::vector<Vec3> pos;
-    for (int j = 0; j < n; ++j) {
-        const Mat3 Rr = Rt * smooth[j].R;
-        const Vec3 tr = Rt * (smooth[j].p - x.p);
+    std::vector<Vec3> pos(measures.lidar_->size());
+    all.reserve(measures.lidar_->size());
+    for (int j = 0; j < N; ++j) {
+        const Mat3 Rr = Rt * sm_states[j].R;
+        const Vec3 tr = Rt * (sm_states[j].p - x.p);
         for (const FastLioPoint& pt : nodes[j].pts) {
             FastLioPoint q = pt;
-            if (j < n - 1) {
+            if (j < N - 1) {
                 q.body = Rr * pt.body + tr;
                 q.var = Rr * pt.var * Rr.transpose();
             }
             pos.push_back(q.body);
             all.push_back(q);
-        }
-    }
+        } // for points
+    } // for node
 
     points.clear();
     for (const size_t i : UniformSampleIndices(pos, fast_opt.down_size)) points.push_back(all[i]);

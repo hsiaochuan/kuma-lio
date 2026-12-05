@@ -170,7 +170,7 @@ class FastLio {
     int SubFrameCount(const MeasureGroup& measures) const;
     // FR-LIO: n updates on slices of the frame, a backward smoother over their states, and the frame's points
     // re-expressed at the frame end with the smoothed poses.  Leaves x at the frame end and `points` as one frame.
-    void ProcessSubFrames(MeasureGroup& measures, int n);
+    void ProcessSubFrames(MeasureGroup& measures, int N);
     void SetPoints(const std::vector<Vec3>& scan);
     int Match();
     // Voxel-SLAM lio_state_estimation on the nav state; in LIGO mode the TDCP rows of the frame end (tdcp_) join
