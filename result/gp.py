@@ -14,9 +14,12 @@ DATA = Path("/media/hsiaochuan/hsiaochuan-data")
 GP_BIN = REPO / "build/run_gp"
 # T_Body_Prism translation from NTU VIRAL calibration/leica_prism.yaml.
 NTU_PRISM_LEVER = (-0.293656, -0.012288, -0.273095)
-# GrandTour <seq>_ie.txt (CPT7 INS = box_base): the box_base origin in the STIM320 frame, from tf.yaml read as T_child_box
-# (GRI-1 50 s ATE of the LO run: 0.032 m with it, 0.565 m with the T_box_child reading).
-LEVER_ARMS = {"ntu_viral": NTU_PRISM_LEVER, "groundtour_hesai": (-0.285056, -0.071583, 0.159616)}
+# GrandTour <seq>_prism.txt (Leica MS60 prism position): the prism in the STIM320 (estimate body) frame,
+# R * p_box + t with stim320_imu of tf.yaml (read as T_child_box). p_box = (0.308838, -0.038313, -0.234944) is
+# box_base_to_prism of leggedrobotics/grand_tour_box (box_model/urdf/box/boxi_description.yaml); it agrees within
+# 3 mm with a fit of INS vs prism on 6 missions.
+GROUNDTOUR_PRISM_LEVER = (0.023815, -0.027361, 0.393475)
+LEVER_ARMS = {"ntu_viral": NTU_PRISM_LEVER, "groundtour_hesai": GROUNDTOUR_PRISM_LEVER}
 
 
 def main():
@@ -51,7 +54,7 @@ def main():
         "hilti_2023": (hilti, hilti / "groundtruth", {
             "site*_handheld_*.bag": "hilti_2023_handheld_lo.yaml",
         }),
-        "ntu_viral": (ntu, ntu / "groundtruth", {"*.bag": "ntu_viral_lo.yaml"}),
+        "ntu_viral": (ntu, ntu / "groundtruth", {"*.bag": f"ntu_viral{suffix}.yaml"}),
         "mcd_viral_ouster": (mcd_viral_ouster, mcd_viral_ouster / "groundtruth", {
             "tuhh_*.bag": f"mcd_viral_ouster_handheld{suffix}.yaml"
         }),
@@ -65,8 +68,8 @@ def main():
         for pattern, config in configs.items():
             for bag in sorted(bags.resolve().glob(pattern)):
                 if not selected or bag.stem in selected:
-                    # GrandTour: GRI-1_2024-11-04-10-57-34.bag -> GRI-1_ie.txt
-                    gt_name = bag.stem.split("_")[0] + "_ie" if dataset.startswith("groundtour") else bag.stem
+                    # GrandTour: GRI-1_2024-11-04-10-57-34.bag -> GRI-1_prism.txt
+                    gt_name = bag.stem.split("_")[0] + "_prism" if dataset.startswith("groundtour") else bag.stem
                     runs.append((dataset, bag, truth / f"{gt_name}.txt", config))
     missing = selected - {bag.stem for _, bag, _, _ in runs}
     if missing:
