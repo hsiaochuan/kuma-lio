@@ -74,6 +74,8 @@ GpBA::GpBA(const GpBaParam& param) : param_(param) {
     CHECK_GT(param_.voxel_size, 0.0);
     CHECK_GE(param_.max_layer, 0);
     CHECK_GT(param_.min_points, 0);
+    CHECK_LE(param_.max_layer, 3);
+    CHECK_GT(param_.min_points, 0);
     CHECK_GT(param_.max_iter, 0);
 }
 
@@ -82,155 +84,178 @@ GpBA::~GpBA() = default;
 // ---------------------------------------------------------------------------------------------------------------
 // map
 
-GpBA::Root& GpBA::RootAt(const Vec3& pw, bool* created) {
+int GpBA::CellIndex(const Vec3& pw, const VOXEL_LOCATION& loc) const {
+    const int n = 1 << param_.max_layer;
+    const Vec3 corner(loc.x * param_.voxel_size, loc.y * param_.voxel_size, loc.z * param_.voxel_size);
+    const Eigen::Vector3i c = ((pw - corner) * (n / param_.voxel_size)).cast<int>().cwiseMax(0).cwiseMin(n - 1);
+    return (c.x() << (2 * param_.max_layer)) | (c.y() << param_.max_layer) | c.z();
+}
+
+GpBA::Cell& GpBA::CellAt(const Vec3& pw, Root** root_out, int* index) {
     const VOXEL_LOCATION loc(pw, param_.voxel_size);
+    const int idx = CellIndex(pw, loc);
     Root& root = map_[loc];
-    *created = !root.node;
-    if (*created) {
-        root.node = std::make_unique<Node>();
-        root.node->center = (Vec3(loc.x, loc.y, loc.z) + Vec3::Constant(0.5)) * param_.voxel_size;
-        root.node->quarter = param_.voxel_size / 4.0;
+    root.dirty = true;
+    if (!root.active) {
+        root.active = true;
+        active_.push_back(&root);
     }
-    return root;
+    std::vector<Cell>& cells = root.cells;
+    auto cell = std::find_if(cells.begin(), cells.end(), [idx](const Cell& c) { return c.idx == idx; });
+    if (cell == cells.end()) {
+        cells.emplace_back();
+        root.cell_cov.emplace_back(Mat9::Zero());
+        cell = cells.end() - 1;
+        cell->idx = idx;
+    }
+    if (root_out) *root_out = &root;
+    if (index) *index = static_cast<int>(cell - cells.begin());
+    return *cell;
 }
 
-GpBA::Node* GpBA::Child(Node* node, const Vec3& pw) {
-    int xyz[3];
-    for (int k = 0; k < 3; ++k) xyz[k] = pw[k] > node->center[k] ? 1 : 0;
-    std::unique_ptr<Node>& leaf = node->leaves[4 * xyz[0] + 2 * xyz[1] + xyz[2]];
-    if (!leaf) {
-        leaf = std::make_unique<Node>();
-        leaf->layer = node->layer + 1;
-        for (int k = 0; k < 3; ++k) leaf->center[k] = node->center[k] + (2 * xyz[k] - 1) * node->quarter;
-        leaf->quarter = node->quarter / 2.0;
-    }
-    return leaf.get();
-}
-
-// Voxel-SLAM allocate / push: down to the leaf, into the slot of frame `id`
-void GpBA::PushWindow(Node* node, int id, const BaPoint& body, const Vec3& pw, const Mat3& var_w) const {
-    while (!node->leaf) node = Child(node, pw);
-    if (node->win.empty() || node->win.back().id != id) {
-        node->win.emplace_back();
-        node->win.back().id = id;
-    }
-    Slot& slot = node->win.back();
-    slot.clu.Push(body.p);
-    AddPointCov(pw, var_w, &slot.cov);
-    if (node->layer < param_.max_layer) slot.pts.push_back(body);
-}
-
-// Voxel-SLAM allocate_fix / push_fix (world point, world covariance)
-void GpBA::PushFix(Node* node, const BaPoint& world) const {
-    while (!node->leaf) node = Child(node, world.p);
-    node->fix.Push(world.p);
-    AddPointCov(world.p, world.var, &node->fix_cov);
-    if (node->layer < param_.max_layer) node->fix_pts.push_back(world);
-}
-
-// Voxel-SLAM recut: a leaf is judged on all its points at the current poses; a non-planar leaf above max_layer is cut
-// and its fixed and window points go to its children. Returns whether the subtree holds window points.
-bool GpBA::Recut(Node* node) const {
-    if (!node->leaf) {
-        bool any = false;
-        for (auto& leaf : node->leaves)
-            if (leaf) any = Recut(leaf.get()) || any;
-        return any;
-    }
+// The layers top down: a node is judged only when its parent held min_points or more and was not planar
+// (Voxel-SLAM recut), a planar node is a plane, and a plane holding window points with lambda_0 / lambda_1 <=
+// ba_plane_ratio is a BA factor (Voxel-SLAM tras_opt). The cells' body-frame clusters are summed per node and window
+// frame first, so a frame is moved to the world once per node; the plane covariance is gathered for the planes only.
+void GpBA::RefitRoot(Root* root_ptr, Scratch* sc) const {
+    const int W = static_cast<int>(frames_.size());
     const int base = frames_.empty() ? 0 : frames_.front().id;
-    PointCluster total = node->fix, tr;
-    Mat9 cov = node->fix_cov;
-    for (const Slot& s : node->win) {
-        const BaPose& x = frames_[s.id - base].x;
-        tr.Transform(s.clu, x.R, x.p);
-        total += tr;
-        cov += s.cov;
-    }
-    node->is_plane = false;
-    if (total.N < param_.min_points) return !node->win.empty();
-    const Eigen::SelfAdjointEigenSolver<Mat3> saes(total.Cov());
-    node->eig = saes.eigenvalues();
-    if (Planar(node->eig)) {
-        node->is_plane = true;
-        node->plane_center = total.Mean();
-        node->plane_normal = saes.eigenvectors().col(0);
-        node->plane_var = PlaneCovariance(node->plane_center, saes.eigenvectors(), node->eig, total.N, cov);
-        return !node->win.empty();
-    }
-    if (node->layer >= param_.max_layer) return !node->win.empty();
-    // cut: fixed points and window points (at the current poses) to the children
-    node->leaf = false;
-    for (const BaPoint& pv : node->fix_pts) PushFix(node, pv);
-    for (const Slot& s : node->win) {
-        const BaPose& x = frames_[s.id - base].x;
-        for (const BaPoint& pt : s.pts) {
-            const Vec3 pw = x.R * pt.p + x.p;
-            PushWindow(node, s.id, pt, pw, x.R * pt.var * x.R.transpose() + param_.pose_var * Mat3::Identity());
+    const int L = param_.max_layer;
+    const int num_cells = 1 << (3 * L);
+    Root& root = *root_ptr;
+    std::vector<Cell>& cells = root.cells;
+
+    std::vector<PointCluster>& node_fix = sc->node_fix;
+    std::vector<PointCluster>& node_win = sc->node_win;
+    std::vector<char>& split = sc->split;
+    std::vector<char>& touched = sc->touched;
+    node_fix.resize(num_cells);
+    if (static_cast<int>(node_win.size()) < num_cells * W) node_win.resize(num_cells * W);
+    split.assign((L + 1) * num_cells, 0);
+    touched.resize(num_cells);
+
+    root.active = std::any_of(cells.begin(), cells.end(), [](const Cell& c) { return !c.win.empty(); });
+    root.planes.clear();
+    root.factors.clear();
+    PointCluster tr;
+    for (int layer = 0; layer <= L; ++layer) {
+        const int num_nodes = 1 << (3 * layer);
+        std::fill(touched.begin(), touched.begin() + num_nodes, 0);
+        bool any = false;
+        for (Cell& cell : cells) {
+            if (layer > 0 && !split[(layer - 1) * num_cells + NodeOf(cell.idx, layer - 1)]) continue;
+            const int n = NodeOf(cell.idx, layer);
+            cell.leaf = layer * num_cells + n;
+            if (!touched[n]) {
+                touched[n] = 1;
+                any = true;
+                node_fix[n] = PointCluster();
+                std::fill(node_win.begin() + n * W, node_win.begin() + (n + 1) * W, PointCluster());
+            }
+            node_fix[n] += cell.fix;
+            for (const Cluster& c : cell.win) node_win[n * W + c.id - base] += c.clu;
+        }
+        if (!any) break;
+        for (int n = 0; n < num_nodes; ++n) {
+            if (!touched[n]) continue;
+            PointCluster total = node_fix[n];
+            for (int i = 0; i < W; ++i) {
+                const PointCluster& clu = node_win[n * W + i];
+                if (clu.N == 0) continue;
+                tr.Transform(clu, frames_[i].x.R, frames_[i].x.p);
+                total += tr;
+            }
+            if (total.N < param_.min_points) continue;
+            const Eigen::SelfAdjointEigenSolver<Mat3> saes(total.Cov());
+            const Vec3 eig = saes.eigenvalues();
+            if (!Planar(eig)) {
+                if (layer < L) split[layer * num_cells + n] = 1;
+                continue;
+            }
+            Mat9 cov = Mat9::Zero();
+            for (size_t k = 0; k < cells.size(); ++k)
+                if (cells[k].leaf == layer * num_cells + n) cov += root.cell_cov[k];
+            Plane plane;
+            plane.layer = layer;
+            plane.node = n;
+            plane.center = total.Mean();
+            plane.normal = saes.eigenvectors().col(0);
+            plane.var = PlaneCovariance(plane.center, saes.eigenvectors(), eig, total.N, cov);
+            root.planes.push_back(plane);
+            if (total.N > node_fix[n].N && eig[0] <= param_.ba_plane_ratio * eig[1]) {
+                Factor factor;
+                factor.fix = node_fix[n];
+                factor.clus.assign(node_win.begin() + n * W, node_win.begin() + (n + 1) * W);
+                root.factors.push_back(std::move(factor));
+            }
         }
     }
-    node->fix = PointCluster();
-    node->fix_cov.setZero();
-    std::vector<BaPoint>().swap(node->fix_pts);
-    std::vector<Slot>().swap(node->win);
-    return Recut(node);
+    if (!root.active) {
+        std::vector<Factor>().swap(root.factors);
+        root.planes.shrink_to_fit();
+    }
 }
 
-// Voxel-SLAM margi: the slot of the leaving frame becomes fixed points while the node holds fewer than max_fix_points
-void GpBA::Marginalize(Node* node, const Frame& frame) const {
-    if (!node->leaf) {
-        for (auto& leaf : node->leaves)
-            if (leaf) Marginalize(leaf.get(), frame);
-        return;
-    }
-    if (node->win.empty() || node->win.front().id != frame.id) return;
-    const Slot& s = node->win.front();
-    if (node->fix.N < param_.max_fix_points) {
-        PointCluster world;
-        world.Transform(s.clu, frame.x.R, frame.x.p);
-        node->fix += world;
-        node->fix_cov += s.cov;
-        if (node->layer < param_.max_layer) {
-            for (const BaPoint& pt : s.pts)
-                node->fix_pts.push_back({frame.x.R * pt.p + frame.x.p, frame.x.R * pt.var * frame.x.R.transpose() +
-                                                                          param_.pose_var * Mat3::Identity()});
+// refit the (dirty) active roots, then drop the ones without window points from active_
+void GpBA::Refit(bool dirty_only) {
+    const int n = static_cast<int>(active_.size());
+#pragma omp parallel num_threads(param_.num_threads) if (n > 64)
+    {
+        Scratch scratch;
+#pragma omp for schedule(dynamic, 16)
+        for (int i = 0; i < n; ++i) {
+            Root& root = *active_[i];
+            if (dirty_only && !root.dirty) continue;
+            RefitRoot(&root, &scratch);
+            root.dirty = false;
         }
     }
-    node->win.erase(node->win.begin());
+    std::vector<Root*> still;
+    for (Root* root : active_)
+        if (root->active) still.push_back(root);
+    active_.swap(still);
 }
 
-void GpBA::CollectPlanes(const Node* node, std::vector<const Node*>* planes) const {
-    if (node->leaf) {
-        if (node->is_plane) planes->push_back(node);
-        return;
-    }
-    for (const auto& leaf : node->leaves)
-        if (leaf) CollectPlanes(leaf.get(), planes);
-}
-
-void GpBA::Refit(const std::vector<Root*>& roots) {
-    const int n = static_cast<int>(roots.size());
+// Voxel-SLAM margi: the cluster of the leaving frame becomes fixed points while the cell is under its share of
+// max_fix_points; a dropped cluster leaves the cell covariance
+void GpBA::Marginalize(const Frame& frame) {
+    const int n = static_cast<int>(active_.size());
+    const int L = param_.max_layer;
+    const int num_cells = 1 << (3 * L);
 #pragma omp parallel for num_threads(param_.num_threads) schedule(dynamic, 16) if (n > 64)
-    for (int i = 0; i < n; ++i) {
-        Root& root = *roots[i];
-        root.active = Recut(root.node.get());
-        root.planes.clear();
-        CollectPlanes(root.node.get(), &root.planes);
-        root.touched = false;
+    for (int r = 0; r < n; ++r) {
+        std::vector<Cell>& cells = active_[r]->cells;
+        PointCluster world;
+        for (size_t k = 0; k < cells.size(); ++k) {
+            Cell& cell = cells[k];
+            if (cell.win.empty() || cell.win.front().id != frame.id) continue;
+            // max_fix_points per plane, spread evenly over the cells of its node
+            const int cells_in_node = 1 << (3 * (L - cell.leaf / num_cells));
+            if (cell.fix.N * cells_in_node < param_.max_fix_points) {
+                world.Transform(cell.win.front().clu, frame.x.R, frame.x.p);
+                cell.fix += world;
+            } else {
+                active_[r]->cell_cov[k] -= cell.win_cov.front();
+            }
+            cell.win.erase(cell.win.begin());
+            cell.win_cov.erase(cell.win_cov.begin());
+            if (cell.win.empty()) {
+                std::vector<Cluster>().swap(cell.win);
+                decltype(cell.win_cov)().swap(cell.win_cov);
+            }
+        }
     }
 }
 
 void GpBA::InitMap(const std::vector<Vec3>& points, double var) {
-    std::vector<Root*> roots;
     for (const Vec3& p : points) {
-        bool created;
-        Root& root = RootAt(p, &created);
-        PushFix(root.node.get(), {p, var * Mat3::Identity()});
-        if (!root.touched) {
-            root.touched = true;
-            roots.push_back(&root);
-        }
+        Root* root;
+        int k;
+        Cell& cell = CellAt(p, &root, &k);
+        cell.fix.Push(p);
+        AddPointCov(p, var * Mat3::Identity(), &root->cell_cov[k]);
     }
-    Refit(roots);
+    Refit(false);
     LOG(INFO) << "GpBA: map seeded with " << points.size() << " points, " << map_.size() << " voxels";
 }
 
@@ -242,67 +267,63 @@ void GpBA::AddFrame(int64_t time_ns, const BaPose& pose, std::vector<BaPoint> po
     frame.points = std::move(points);
     frames_.push_back(std::move(frame));
     const Frame& cur = frames_.back();
-
-    // cut_voxel: the frame into the map right away
-    std::vector<Root*> touched;
+    // cut_voxel: the frame into its cells right away
+    std::vector<std::pair<Root*, int>> fresh;  // the cells this frame opened a cluster in
     for (const BaPoint& pt : cur.points) {
         const Vec3 pw = cur.x.R * pt.p + cur.x.p;
-        bool created;
-        Root& root = RootAt(pw, &created);
-        PushWindow(root.node.get(), cur.id, pt, pw,
-                   cur.x.R * pt.var * cur.x.R.transpose() + param_.pose_var * Mat3::Identity());
-        if (!root.touched) {
-            root.touched = true;
-            touched.push_back(&root);
+        Root* root;
+        int k;
+        Cell& cell = CellAt(pw, &root, &k);
+        if (cell.win.empty() || cell.win.back().id != cur.id) {
+            cell.win.emplace_back();
+            cell.win.back().id = cur.id;
+            cell.win_cov.emplace_back(Mat9::Zero());
+            fresh.emplace_back(root, k);
         }
-        if (!root.active) {
-            root.active = true;
-            active_.push_back(&root);
-        }
+        cell.win.back().clu.Push(pt.p);
+        AddPointCov(pw, cur.x.R * pt.var * cur.x.R.transpose() + param_.pose_var * Mat3::Identity(),
+                    &cell.win_cov.back());
     }
-    // recut of the touched voxels, then the BA over the planes of every voxel the window sees
-    Refit(touched);
+    for (const auto& rc : fresh) rc.first->cell_cov[rc.second] += rc.first->cells[rc.second].win_cov.back();
+    // refit of the touched voxels, then the BA over the planes of every voxel the window sees
+    Refit(true);
     if (optimize && frames_.size() >= 2) {
         BuildFactors();
         if (!factors_.empty()) Optimize();
     }
     if (static_cast<int>(frames_.size()) >= param_.win_size) {
-        for (Root* root : active_) Marginalize(root->node.get(), frames_.front());
+        Marginalize(frames_.front());
         frames_.pop_front();
     }
     // plane_update at the optimized poses, for the next frame's matches
-    Refit(active_);
-    std::vector<Root*> still;
-    for (Root* root : active_)
-        if (root->active) still.push_back(root);
-    active_.swap(still);
+    Refit(false);
 }
 
 bool GpBA::MatchRoot(const VOXEL_LOCATION& loc, const Vec3& p, BaHit* hit) const {
     const auto it = map_.find(loc);
     if (it == map_.end() || it->second.planes.empty()) return false;
-    const Node* best = nullptr;
+    const Plane* best = nullptr;
     double best_dist = 0.0;
-    for (const Node* pl : it->second.planes) {
-        const double s = pl->plane_normal.dot(p - pl->plane_center);
+    for (const Plane& pl : it->second.planes) {
+        const double s = pl.normal.dot(p - pl.center);
         if (!best || std::abs(s) < std::abs(best_dist)) {
-            best = pl;
+            best = &pl;
             best_dist = s;
         }
     }
     if (std::abs(best_dist) >= param_.max_dist) return false;
-    hit->normal = best->plane_normal;
-    hit->d = -best->plane_normal.dot(best->plane_center);
+    hit->normal = best->normal;
+    hit->d = -best->normal.dot(best->center);
     Eigen::Matrix<double, 1, 6> J;
-    J << (p - best->plane_center).transpose(), -best->plane_normal.transpose();
-    hit->plane_sigma = std::max(static_cast<double>(J * best->plane_var * J.transpose()), 0.0);
+    J << (p - best->center).transpose(), -best->normal.transpose();
+    hit->plane_sigma = std::max(static_cast<double>(J * best->var * J.transpose()), 0.0);
     return true;
 }
 
 bool GpBA::Query(const Vec3& p, BaHit* hit) const {
     const VOXEL_LOCATION loc(p, param_.voxel_size);
     if (MatchRoot(loc, p, hit)) return true;
-    const Vec3 rel = p / param_.voxel_size - Vec3(loc.x, loc.y, loc.z);  // in [0, 1)
+    const Vec3 rel = p / param_.voxel_size - Vec3(loc.x, loc.y, loc.z);
     VOXEL_LOCATION near = loc;
     if (rel[0] > 0.75) near.x++; else if (rel[0] < 0.25) near.x--;
     if (rel[1] > 0.75) near.y++; else if (rel[1] < 0.25) near.y--;
@@ -314,20 +335,14 @@ bool GpBA::Query(const Vec3& p, BaHit* hit) const {
 // ---------------------------------------------------------------------------------------------------------------
 // BA
 
-// Voxel-SLAM tras_opt: plane leaves with window points and lambda_0 / lambda_1 <= ba_plane_ratio
 void GpBA::BuildFactors() {
     const int W = static_cast<int>(frames_.size());
-    const int base = frames_.front().id;
     factors_.clear();
-    std::vector<const Node*> planes;
-    for (const Root* root : active_)
-        for (const Node* node : root->planes)
-            if (!node->win.empty() && node->eig[0] <= param_.ba_plane_ratio * node->eig[1]) planes.push_back(node);
-    factors_.resize(planes.size());
-    for (size_t k = 0; k < planes.size(); ++k) {
-        factors_[k].fix = planes[k]->fix;
-        factors_[k].clus.resize(W);
-        for (const Slot& s : planes[k]->win) factors_[k].clus[s.id - base] = s.clu;
+    for (Root* root : active_) {
+        for (Factor& f : root->factors) {
+            f.clus.resize(W);
+            factors_.push_back(&f);
+        }
     }
 }
 
@@ -345,7 +360,7 @@ double GpBA::EvaluateLidar(const PoseVec& xs, Eigen::MatrixXd* hess, Eigen::Vect
     Eigen::aligned_vector<Eigen::Matrix<double, 6, 1>> jjts(hess ? F * W : 0);
     Eigen::aligned_vector<Eigen::Matrix<double, 6, 6>> Hdiags(hess ? F * W : 0);
     for (int k = 0; k < F; ++k) {
-        const Factor& factor = factors_[k];
+        const Factor& factor = *factors_[k];
         PointCluster tr_clu;
         PointCluster total = factor.fix;
         for (int i = 0; i < W; ++i) {
@@ -417,14 +432,14 @@ double GpBA::EvaluateLidar(const PoseVec& xs, Eigen::MatrixXd* hess, Eigen::Vect
             if (i == j) {
                 Eigen::Matrix<double, 6, 1> g = Eigen::Matrix<double, 6, 1>::Zero();
                 for (int k = 0; k < F; ++k) {
-                    if (factors_[k].clus[i].N == 0) continue;
+                    if (factors_[k]->clus[i].N == 0) continue;
                     g += jjts[k * W + i];
                     H += Hdiags[k * W + i];
                 }
                 jact->segment<6>(kPose * i) += g;
             } else {
                 for (int k = 0; k < F; ++k) {
-                    const Factor& f = factors_[k];
+                    const Factor& f = *factors_[k];
                     if (f.clus[i].N == 0 || f.clus[j].N == 0) continue;
                     const double NN = NNs[k];
                     const double ni = f.clus[i].N;

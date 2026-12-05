@@ -26,7 +26,7 @@ def main():
     parser.add_argument("--data-root", type=Path, default=DATA)
     parser.add_argument("--output-root", type=Path, default=REPO / "result/test_results/gp")
     parser.add_argument("--start", type=float, default=0.0)
-    parser.add_argument("--duration", type=float, default=20.0, help="-1 replays the full bag")
+    parser.add_argument("--duration", type=float, default=-1.0, help="-1 replays the full bag")
     parser.add_argument("--if_rviz", action="store_true")
     args = parser.parse_args()
 
