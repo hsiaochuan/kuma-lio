@@ -1,0 +1,77 @@
+# GrandTour (ANYmal + Boxi, leggedrobotics/grand_tour_dataset): Hesai XT32 + STIM320, GP-LIO.
+# Bags from result/GroundTour/to_bag.py. LiDAR input is the LO config's (groundtour_hesai_lo.yaml); IMU / GP values tuned on
+# the first 50 s of GRI-1 against GRI-1_ie.txt (evo ATE, lever arm box_base in STIM (-0.285, -0.072, 0.160)): 0.032 m, LO 0.032 m.
+common:
+  lid_topic: "/hesai/points"  # per-point absolute time [s], header = first point
+  imu_topic: "/stim320/imu"   # m/s^2, ~485 Hz
+  imu_enable: true
+  ba_enable: false  # true: GpBA voxel map + LiDAR-only BA (lba:, src/gp_ba.h); false: CTE-MLO's local map (octo_map:), no BA
+  acc_ratio: false
+  lidar_time_offset: 0
+
+num_threads: 4
+lidar_type: HESAI
+livox_tag_mask: 0
+blind: 1.0          # the robot's legs and body
+point_filter_num: 1
+det_range: 1000.0
+# T_imu_lidar = T_stim320_imu * T_hesai_lidar, from the mission metadata tf.yaml (same in ETH-1, ETH-2, GRI-1). The metadata
+# transforms read as T_child_box (box_base -> sensor): only that reading puts the Mid-360 lidar at its datasheet offset
+# from its own IMU (FAST-LIO mid360: [-0.011, -0.023, 0.044]); the T_box_child reading gives the negated offset
+extrin_t_il: [0.017039, -0.025798, 0.171351]
+extrin_R_il: [-0.003885176, -0.999988880, 0.002673215,
+              0.999992450, -0.003885344, -0.000057935,
+              0.000068321, 0.002672969, 0.999996425]
+bag_save_en: false
+gp:
+  node_hz: 100          # GP node spacing 1 / node_hz, one window per IEKF update (GRI-1 50 s: 50 Hz 0.045)
+  ds_scan_voxel: 0.0
+  ds_window_voxel: 0.2  # per-window voxel-grid centroid leaf [m] (CTE-MLO's VoxelGrid), as the LO config
+  w_pt: 0.05  # constant part of the point-to-plane variance [m^2]; 0.005 (MCD) lets ~5k points per window override the IMU: the robot jitters from the first step (GRI-1 50 s, qc 1e4: 0.02 0.033, 0.05 0.034; qc 1e3: 0.05 0.036, 0.1 0.039, 0.2 0.042)
+  uncertainty_scale: 0.25  # blend between constant and scan-normalized covariance weights, as the LO config
+  range_err: 0.02
+  angle_err: 0.05
+  map_pose_var: 1.0e-4
+  max_residual: 0.5    # a matched point is used when |point-to-plane| < this or the prior pins it (H P H^T < w_pt) [m]
+  imu_acc_chi2: 11.345  # accelerometer chi-square gate, 3 dof (11.345 = 99%)
+  # motion priors (the only motion hyperparameters): PSDs of jerk and angular acceleration, bias random walks
+  qc_pos: 10000.0  # [m^2/s^5]
+  qc_rot: 10000.0  # [rad^2/s^3]; GRI-1 50 s at 100 Hz: 10 0.035, 100 0.041, 1e3 0.039, 1e4 0.032, 1e5 0.032
+  qc_bg: 0.0      # RESPLE has no bias random walk
+  qc_ba: 0.0
+  # prior of the first node (start at rest, attitude from gravity)
+  P0_rot: 2.0e-6
+  P0_omega: 1.0e-2
+  P0_pos: 2.0e-6
+  P0_vel: 1.0e-2
+  P0_acc: 1.0
+  cov_bg: [1.0e-3, 1.0e-3, 1.0e-3]  # RESPLE has 0.2: the GP then lets the bias absorb a LiDAR-driven spin at rest (kth_night_05 diverged)
+  cov_ba: [0.2, 0.2, 0.2]
+  # per-sample IMU noise variances
+  cov_acc: [1.0, 1.0, 1.0]  # leg impacts the GP cannot follow (walking: |a| std 2.5-3.5 m/s^2); GRI-1 50 s: 0.25 0.034
+  cov_gyro: [0.001, 0.001, 0.001]  # STIM320 (tactical grade); 0.1 leaves 2 rad/s rate jitter vs 0.09 in the GT, 0.01 0.033
+# the local map: flat voxel map (fixed cell grid, re-judged every refit) + LiDAR-only sliding-window BA (src/gp_ba.h). One frame per frame_dt; after every BA its newest pose softly corrects the joint GP window mean
+lba:
+  win_size: 10
+  frame_dt: 0.1              # [s] a BA frame (and a BA run) once the front end has accumulated this much
+  voxel_size: 1.5            # [m] root voxel (as octo_map root_voxel)
+  max_layer: 2               # layers below the root: 2^max_layer cells per axis
+  min_points: 5              # a node with fewer points waits for more
+  planar_ratio: 6.0          # plane when lambda_1 / lambda_0 >= this ...
+  planar_eig: 0.05           # ... or lambda_0 < this [m^2]
+  max_dist: 0.5              # [m] point-to-plane distance of a match
+  max_fix_points: 100        # fixed points per plane (Voxel-SLAM max_points), spread evenly over its cells
+  ba_plane_ratio: 0.12       # a plane enters the BA when lambda_0 / lambda_1 <= this (Voxel-SLAM tras_opt)
+  max_iter: 3                # LM iterations per BA
+  pose_var: 1.0e-4           # [m^2] added to every window point's covariance
+  optimize: true             # false: the voxel map only (no BA, no feedback)
+  fb_std_pos: 0.01           # endpoint position feedback regularisation [m]
+  fb_std_ort: 0.01           # endpoint attitude feedback regularisation [rad]
+# ba_enable false: the local map of CTE-MLO (src/octo_map.h), values of its MCD config
+octo_map:
+  root_voxel: 1.5      # [m] root_surf_voxel_size
+  max_layer: 2
+  min_points: 5
+  planar_ratio: 6.0    # plane when lambda_1 / lambda_0 >= this ...
+  planar_eig: 0.05     # ... or lambda_0 < this [m^2]
+  max_dist: 0.5        # [m] point-to-plane distance of a match

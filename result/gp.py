@@ -14,15 +14,19 @@ DATA = Path("/media/hsiaochuan/hsiaochuan-data")
 GP_BIN = REPO / "build/run_gp"
 # T_Body_Prism translation from NTU VIRAL calibration/leica_prism.yaml.
 NTU_PRISM_LEVER = (-0.293656, -0.012288, -0.273095)
+# GrandTour <seq>_ie.txt (CPT7 INS = box_base): the box_base origin in the STIM320 frame, from tf.yaml read as T_child_box
+# (GRI-1 50 s ATE of the LO run: 0.032 m with it, 0.565 m with the T_box_child reading).
+LEVER_ARMS = {"ntu_viral": NTU_PRISM_LEVER, "groundtour_hesai": (-0.285056, -0.071583, 0.159616)}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--datasets", nargs="+",
-                        choices=("mcd_viral", "mcd_viral_ouster", "hilti_2023", "ntu_viral", "i2nav_robot"),
+                        choices=("mcd_viral", "mcd_viral_ouster", "hilti_2023", "ntu_viral",
+                                 "groundtour_hesai"),
                         default=["mcd_viral"])
     parser.add_argument("--sequences", nargs="+", help="Bag names without .bag")
-    parser.add_argument("--mode", choices=("lo", "lio"), default="lo")
+    parser.add_argument("--mode", choices=("lo", "lio"), default="lio")
     parser.add_argument("--data-root", type=Path, default=DATA)
     parser.add_argument("--output-root", type=Path, default=REPO / "result/test_results/gp")
     parser.add_argument("--start", type=float, default=0.0)
@@ -33,8 +37,10 @@ def main():
     mcd = args.data_root / "MCD_VIRAL"
     hilti = args.data_root / "hilti2023"
     ntu = args.data_root / "ntu_viral"
-    i2nav = args.data_root / "inav-robot"
     mcd_viral_ouster = args.data_root / "MCD_VIRAL/raw/ouster"
+    # GrandTour bags from result/GroundTour/to_bag.py: Hesai XT32 + STIM320 and Livox Mid-360 + its IMU in each bag.
+    groundtour = args.data_root / "GroundTour/bags"
+    groundtour_gt = groundtour / "ground-truth"
     suffix = "_lo" if args.mode == "lo" else ""
     datasets = {
         "mcd_viral": (mcd / "bag", mcd / "ground_truth", {
@@ -46,10 +52,10 @@ def main():
             "site*_handheld_*.bag": "hilti_2023_handheld_lo.yaml",
         }),
         "ntu_viral": (ntu, ntu / "groundtruth", {"*.bag": "ntu_viral_lo.yaml"}),
-        "i2nav_robot": (i2nav, i2nav / "groundtruth", {"*.bag": f"i2nav_robot{suffix}.yaml"}),
         "mcd_viral_ouster": (mcd_viral_ouster, mcd_viral_ouster / "groundtruth", {
             "tuhh_*.bag": f"mcd_viral_ouster_handheld{suffix}.yaml"
         }),
+        "groundtour_hesai": (groundtour, groundtour_gt, {"*.bag": f"groundtour_hesai{suffix}.yaml"}),
     }
 
     selected = set(args.sequences or [])
@@ -59,7 +65,9 @@ def main():
         for pattern, config in configs.items():
             for bag in sorted(bags.resolve().glob(pattern)):
                 if not selected or bag.stem in selected:
-                    runs.append((dataset, bag, truth / f"{bag.stem}.txt", config))
+                    # GrandTour: GRI-1_2024-11-04-10-57-34.bag -> GRI-1_ie.txt
+                    gt_name = bag.stem.split("_")[0] + "_ie" if dataset.startswith("groundtour") else bag.stem
+                    runs.append((dataset, bag, truth / f"{gt_name}.txt", config))
     missing = selected - {bag.stem for _, bag, _, _ in runs}
     if missing:
         parser.error("Unknown sequences: " + ", ".join(sorted(missing)))
@@ -102,8 +110,8 @@ def main():
                 if not traj.is_file() or traj.stat().st_size == 0:
                     raise ValueError("No trajectory produced")
                 if gt.is_file():
-                    lever = NTU_PRISM_LEVER if dataset == "ntu_viral" else None
-                    print(f"  ATE {runner.evaluate_ate(str(gt), str(traj), lever_arm=lever):.3f} m", flush=True)
+                    ate = runner.evaluate_ate(str(gt), str(traj), lever_arm=LEVER_ARMS.get(dataset))
+                    print(f"  ATE {ate:.3f} m", flush=True)
                 else:
                     print("  Ground truth unavailable", flush=True)
             except (subprocess.CalledProcessError, EvoException, OSError, ValueError) as exc:
