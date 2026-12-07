@@ -86,8 +86,8 @@ class GpParam {
     double P0_pos;
     double P0_vel;
     double P0_acc;
-    Vec3 cov_bg;
-    Vec3 cov_ba;
+    Vec3 P0_bg;
+    Vec3 P0_ba;
     // per-sample IMU noise variances
     Vec3 cov_acc;
     Vec3 cov_gyro;
@@ -147,8 +147,8 @@ class GpParam {
             P0_pos = GpKey<double>(g, "P0_pos");
             P0_vel = GpKey<double>(g, "P0_vel");
             P0_acc = GpKey<double>(g, "P0_acc");
-            cov_bg = GpVec3(g, "cov_bg");
-            cov_ba = GpVec3(g, "cov_ba");
+            P0_bg = GpVec3(g, "P0_bg");
+            P0_ba = GpVec3(g, "P0_ba");
             cov_acc = GpVec3(g, "cov_acc");
             cov_gyro = GpVec3(g, "cov_gyro");
 

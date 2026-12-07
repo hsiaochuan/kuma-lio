@@ -42,8 +42,8 @@ gp:
   P0_pos: 0.01  # CTE-MLO KFProcess::init
   P0_vel: 0.01  # CTE-MLO KFProcess::init
   P0_acc: 0.01  # CTE-MLO KFProcess::init
-  cov_bg: [1.0e-3, 1.0e-3, 1.0e-3]  # RESPLE has 0.2: the GP then lets the bias absorb a LiDAR-driven spin at rest (kth_night_05 diverged)
-  cov_ba: [0.2, 0.2, 0.2]
+  P0_bg: [1.0e-3, 1.0e-3, 1.0e-3]  # RESPLE has 0.2: the GP then lets the bias absorb a LiDAR-driven spin at rest (kth_night_05 diverged)
+  P0_ba: [0.2, 0.2, 0.2]
   # per-sample IMU noise variances (RESPLE's)
   cov_acc: [0.25, 0.25, 0.25]  # 1.0 (RESPLE's) with the BA map: z drift on kth_day_06; 0.1 worse
   cov_gyro: [0.1, 0.1, 0.1]

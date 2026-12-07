@@ -24,7 +24,7 @@
 // the state is the pair of GP nodes bracketing the current window, attitude written as rotation increments from a
 // frozen anchor, so the whole state is Euclidean and an additive IEKF updates it; the anchor's uncertainty is dropped
 // at every shift (as RESPLE). Registered points go to OctoMap or the GpBA map (src/gp_ba.h), selected by ba_enable.
-//   priors: position WNOJ (quintic Hermite bridge), attitude local WNOA (cubic Hermite bridge), biases random walk.
+//   priors: position WNOJ (quintic Hermite bridge), attitude local WNOA (cubic Hermite bridge), the biases (one pair per window, constant inside it) random walk from window to window.
 //   window k = [t_{k-1}, t_k): every LiDAR point and IMU sample in it is a function of the two nodes through the GP
 //   interpolation; after the update node k-1 is dropped (its attitude becomes the anchor) and node k+1 is predicted.
 
@@ -82,7 +82,7 @@ class GP_LIO {
     void Init();
     void SeedMap(const std::vector<Vec3>& world_points);
     // the prior of node 0 at t0 (attitude R0 as the anchor, gyroscope bias bg0, everything else zero), then the
-    // prediction of node 1
+    // prediction of node 1 and of the window biases
     void InitState(const Eigen::Quaterniond& R0, int64_t t0_ns, const Vec3& bg0);
     // the IEKF update of the window [t_{k-1}, t_k) with every measurement in it
     void ProcessMeasurement(MeasureGroup& measures);
@@ -114,7 +114,10 @@ class GP_LIO {
     void PrepLiDAR(GpPointData& pt) const;
     void PrepIMU(GpImuData& imu, const gp::Mat42& P_prior) const;
     // the prediction of the next node from the current one: mean, F and G Q G^T
-    void PredictNode(const gp::Vec21& xk, gp::Vec21& xn, gp::Mat21& F, gp::Mat21& GQGt) const;
+    void PredictNode(const gp::Vec18& xk, gp::Vec18& xn, gp::Mat18& F, gp::Mat18& GQGt) const;
+    // the window (node k, node k+1, biases) from the retained (node k, biases) with covariance Pr: node k+1 and the
+    // biases of the new window are predicted, the biases random-walk by one node spacing
+    void SetWindow(const gp::Vec18& xk, const gp::Vec6& bias, const gp::MatR& Pr);
 
     Eigen::Quaterniond anchor_ = Eigen::Quaterniond::Identity();  // R_bar
     gp::Vec42 x = gp::Vec42::Zero();

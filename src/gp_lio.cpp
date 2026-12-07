@@ -91,7 +91,7 @@ void GP_LIO::SeedMap(const std::vector<Vec3>& world_points) {
     octo_map->Insert(init_map_points);
 }
 
-void GP_LIO::PredictNode(const Vec21& xk, Vec21& xn, Mat21& F, Mat21& GQGt) const {
+void GP_LIO::PredictNode(const Vec18& xk, Vec18& xn, Mat18& F, Mat18& GQGt) const {
     const double d = dt_s;
     const Vec3 w = xk.segment<3>(kW);
     const Vec3 th = d * w;
@@ -111,13 +111,12 @@ void GP_LIO::PredictNode(const Vec21& xk, Vec21& xn, Mat21& F, Mat21& GQGt) cons
     phi_p << 1, d, 0.5 * d * d, 0, 1, d, 0, 0, 1;
     for (int i = 0; i < 3; ++i)
         for (int j = 0; j < 3; ++j) F.block<3, 3>(kP + 3 * i, kP + 3 * j) = phi_p(i, j) * Mat3::Identity();
-    F.block<6, 6>(kBg, kBg).setIdentity();
 
-    Mat21 G = Mat21::Identity();
+    Mat18 G = Mat18::Identity();
     G.block<3, 3>(kW, kPhi) = E(th, w);
     G.block<3, 3>(kW, kW) = Jr(th);
 
-    Mat21 Q = Mat21::Zero();
+    Mat18 Q = Mat18::Zero();
     Eigen::Matrix2d qr;  // eq. (10)
     qr << d * d * d / 3.0, d * d / 2.0, d * d / 2.0, d;
     for (int i = 0; i < 2; ++i)
@@ -127,31 +126,40 @@ void GP_LIO::PredictNode(const Vec21& xk, Vec21& xn, Mat21& F, Mat21& GQGt) cons
     qp << d3 * d2 / 20.0, d2 * d2 / 8.0, d3 / 6.0, d2 * d2 / 8.0, d3 / 3.0, d2 / 2.0, d3 / 6.0, d2 / 2.0, d;
     for (int i = 0; i < 3; ++i)
         for (int j = 0; j < 3; ++j) Q.block<3, 3>(kP + 3 * i, kP + 3 * j) = qp(i, j) * param->qc_pos * Mat3::Identity();
-    Q.block<3, 3>(kBg, kBg) = d * param->qc_bg * Mat3::Identity();  // eq. (11)
-    Q.block<3, 3>(kBa, kBa) = d * param->qc_ba * Mat3::Identity();
     GQGt = G * Q * G.transpose();
+}
+
+void GP_LIO::SetWindow(const Vec18& xk, const Vec6& bias, const MatR& Pr) {
+    Vec18 xn;
+    Mat18 F, GQGt;
+    PredictNode(xk, xn, F, GQGt);
+    x << xk, xn, bias;
+    // y = T r + noise, r = (node k, biases): node k+1 = F node k, the biases carry over (eq. (11) random walk)
+    Eigen::Matrix<double, NY, NR> T = Eigen::Matrix<double, NY, NR>::Zero();
+    T.block<NX, NX>(0, 0).setIdentity();
+    T.block<NX, NX>(NX, 0) = F;
+    T.block<NB, NB>(2 * NX, NX).setIdentity();
+    P.noalias() = T * Pr * T.transpose();
+    P.block<NX, NX>(NX, NX) += GQGt;
+    P.block<3, 3>(kBg, kBg) += dt_s * param->qc_bg * Mat3::Identity();
+    P.block<3, 3>(kBa, kBa) += dt_s * param->qc_ba * Mat3::Identity();
+    P = 0.5 * (P + P.transpose()).eval();
 }
 
 void GP_LIO::InitState(const Eigen::Quaterniond& R0, int64_t t0_ns, const Vec3& bg0) {
     anchor_ = R0.normalized();
-    Vec21 x0 = Vec21::Zero();
-    x0.segment<3>(kBg) = bg0;
-    Mat21 P0 = Mat21::Zero();
+    Vec18 x0 = Vec18::Zero();
+    Vec6 bias = Vec6::Zero();
+    bias.head<3>() = bg0;
+    MatR P0 = MatR::Zero();
     P0.block<3, 3>(kPhi, kPhi).diagonal().setConstant(param->P0_rot);
     P0.block<3, 3>(kW, kW).diagonal().setConstant(param->P0_omega);
     P0.block<3, 3>(kP, kP).diagonal().setConstant(param->P0_pos);
     P0.block<3, 3>(kV, kV).diagonal().setConstant(param->P0_vel);
     P0.block<3, 3>(kA, kA).diagonal().setConstant(param->P0_acc);
-    P0.block<3, 3>(kBg, kBg) = param->cov_bg.asDiagonal();
-    P0.block<3, 3>(kBa, kBa) = param->cov_ba.asDiagonal();
-    Vec21 x1;
-    Mat21 F, GQGt;
-    PredictNode(x0, x1, F, GQGt);
-    x << x0, x1;
-    P.topLeftCorner<NX, NX>() = P0;
-    P.topRightCorner<NX, NX>() = P0 * F.transpose();
-    P.bottomLeftCorner<NX, NX>() = F * P0;
-    P.bottomRightCorner<NX, NX>() = F * P0 * F.transpose() + GQGt;
+    P0.block<3, 3>(NX, NX) = param->P0_bg.asDiagonal();
+    P0.block<3, 3>(NX + 3, NX + 3) = param->P0_ba.asDiagonal();
+    SetWindow(x0, bias, P0);
     t_prev_ns = t0_ns;
     t_cur_ns = t0_ns + param->dt_ns;
     num_window_ = 0;
@@ -159,30 +167,24 @@ void GP_LIO::InitState(const Eigen::Quaterniond& R0, int64_t t0_ns, const Vec3& 
 }
 
 void GP_LIO::Shift() {
-    // Section 8.5: freeze the anchor at node k-1, drop node k-1, predict node k+1
+    // Section 8.5: freeze the anchor at node k-1, drop node k-1, predict node k+1; the biases stay (state of the new
+    // window = node k's biases plus a random-walk step)
     const Vec3 phi_old = x.segment<3>(kPhi);
-    const Vec21 xk = x.tail<NX>();
+    const Vec18 xk = x.segment<NX>(NX);
+    const Vec6 bias = x.tail<NB>();
     const Vec3 phi_retained = xk.segment<3>(kPhi);
     anchor_ = (anchor_ * Eigen::Quaterniond(Exp(phi_old))).normalized();
 
     // In the new fixed anchor, the retained additive rotation perturbation is
     // J_anchor * delta_phi_old + delta_phi_retained.
     const Mat3 J_anchor = JrInv(phi_retained) * Exp(-phi_retained) * Jr(phi_old);
-    const Eigen::Matrix<double, 3, NX> cross = J_anchor * P.block<3, NX>(kPhi, NX);
-    Mat21 Pkk = P.bottomRightCorner<NX, NX>();
-    Pkk.block<3, NX>(kPhi, 0) += cross;
-    Pkk.block<NX, 3>(0, kPhi) += cross.transpose();
-    Pkk.block<3, 3>(kPhi, kPhi) += J_anchor * P.block<3, 3>(kPhi, kPhi) * J_anchor.transpose();
+    const Eigen::Matrix<double, 3, NR> cross = J_anchor * P.block<3, NR>(kPhi, NX);
+    MatR Pr = P.bottomRightCorner<NR, NR>();
+    Pr.block<3, NR>(kPhi, 0) += cross;
+    Pr.block<NR, 3>(0, kPhi) += cross.transpose();
+    Pr.block<3, 3>(kPhi, kPhi) += J_anchor * P.block<3, 3>(kPhi, kPhi) * J_anchor.transpose();
 
-    Vec21 xn;
-    Mat21 F, GQGt;
-    PredictNode(xk, xn, F, GQGt);
-    x << xk, xn;
-    P.topLeftCorner<NX, NX>() = Pkk;
-    P.topRightCorner<NX, NX>() = Pkk * F.transpose();
-    P.bottomLeftCorner<NX, NX>() = F * Pkk;
-    P.bottomRightCorner<NX, NX>() = F * Pkk * F.transpose() + GQGt;
-    P = 0.5 * (P + P.transpose()).eval();
+    SetWindow(xk, bias, Pr);
     t_prev_ns = t_cur_ns;
     t_cur_ns += param->dt_ns;
     num_window_++;
@@ -221,9 +223,9 @@ void GP_LIO::Interpolate(const Coeff& c, const Vec42& xs, Interp& out, bool jaco
         out.p += c.lp[j] * xs.segment<3>(kP + 3 * j) + c.pp[j] * xs.segment<3>(NX + kP + 3 * j);
         out.a += c.lpdd[j] * xs.segment<3>(kP + 3 * j) + c.ppdd[j] * xs.segment<3>(NX + kP + 3 * j);
     }
-    // eq. (21)
-    out.bg = (1.0 - c.alpha) * xs.segment<3>(kBg) + c.alpha * xs.segment<3>(NX + kBg);
-    out.ba = (1.0 - c.alpha) * xs.segment<3>(kBa) + c.alpha * xs.segment<3>(NX + kBa);
+    // the biases are constant inside the window
+    out.bg = xs.segment<3>(kBg);
+    out.ba = xs.segment<3>(kBa);
     if (!jacobian) return;
 
     // eq. (52), (53)
@@ -300,8 +302,8 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
     VLOG(1) << "time [ms]: update " << t_update << " map " << t_map << " points " << pt_meas.size();
     if (num_window_ % 1000 == 0) {
         LOG(INFO) << "Node at " << NS_TO_S(t_cur_ns) << " s: v " << x.segment<3>(NX + kV).transpose() << " bg "
-                  << x.segment<3>(NX + kBg).transpose() << " ba " << x.segment<3>(NX + kBa).transpose() << " (std "
-                  << P.block<3, 3>(NX + kBa, NX + kBa).diagonal().cwiseSqrt().transpose() << ")";
+                  << x.segment<3>(kBg).transpose() << " ba " << x.segment<3>(kBa).transpose() << " (std "
+                  << P.block<3, 3>(kBa, kBa).diagonal().cwiseSqrt().transpose() << ")";
     }
 }
 
@@ -445,11 +447,9 @@ void GP_LIO::PrepIMU(GpImuData& imu, const Mat42& P_prior) const {
     imu.z.tail<3>() = it.omega + it.bg - imu.gyro;
     imu.H.setZero();
     imu.H.topRows<3>().noalias() = Skew(f) * it.S + RT * it.Pdd;
-    imu.H.block<3, 3>(0, kBa).diagonal().setConstant(1.0 - imu.coeff.alpha);
-    imu.H.block<3, 3>(0, NX + kBa).diagonal().setConstant(imu.coeff.alpha);
+    imu.H.block<3, 3>(0, kBa).setIdentity();
     imu.H.bottomRows<3>().noalias() = Jr(it.theta) * it.Kd + E(it.theta, it.theta_dot) * it.K;
-    imu.H.block<3, 3>(3, kBg).diagonal().setConstant(1.0 - imu.coeff.alpha);
-    imu.H.block<3, 3>(3, NX + kBg).diagonal().setConstant(imu.coeff.alpha);
+    imu.H.block<3, 3>(3, kBg).setIdentity();
 
     // chi-square test of the accelerometer triplet against the prior, as RESPLE: an outlier drops the triplet
     const Eigen::Matrix<double, 3, NY> Ha = imu.H.topRows<3>();

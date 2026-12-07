@@ -44,8 +44,8 @@ gp:
   P0_pos: 2.0e-6
   P0_vel: 1.0e-2
   P0_acc: 1.0
-  cov_bg: [1.0e-3, 1.0e-3, 1.0e-3]  # RESPLE has 0.2: the GP then lets the bias absorb a LiDAR-driven spin at rest (kth_night_05 diverged)
-  cov_ba: [0.2, 0.2, 0.2]
+  P0_bg: [1.0e-3, 1.0e-3, 1.0e-3]  # RESPLE has 0.2: the GP then lets the bias absorb a LiDAR-driven spin at rest (kth_night_05 diverged)
+  P0_ba: [0.2, 0.2, 0.2]
   # per-sample IMU noise variances (RESPLE's)
   cov_acc: [1.0, 1.0, 1.0]  # tn09 / nd02: 0.25 worse
   cov_gyro: [0.001, 0.001, 0.001]  # 0.01: tn09 0.795, nd02 0.165; 0.1 worse

@@ -45,8 +45,8 @@ gp:
   P0_pos: 2.0e-6
   P0_vel: 1.0e-2
   P0_acc: 1.0
-  cov_bg: [1.0e-3, 1.0e-3, 1.0e-3]  # RESPLE has 0.2: the GP then lets the bias absorb a LiDAR-driven spin at rest (kth_night_05 diverged)
-  cov_ba: [0.2, 0.2, 0.2]
+  P0_bg: [1.0e-3, 1.0e-3, 1.0e-3]  # RESPLE has 0.2: the GP then lets the bias absorb a LiDAR-driven spin at rest (kth_night_05 diverged)
+  P0_ba: [0.2, 0.2, 0.2]
   # per-sample IMU noise variances
   cov_acc: [1.0, 1.0, 1.0]  # leg impacts the GP cannot follow (walking: |a| std 2.5-3.5 m/s^2); GRI-1 50 s: 0.25 0.034
   cov_gyro: [0.001, 0.001, 0.001]  # STIM320 (tactical grade); 0.1 leaves 2 rad/s rate jitter vs 0.09 in the GT, 0.01 0.033

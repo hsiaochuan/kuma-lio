@@ -4,13 +4,20 @@
 namespace kuma_lio {
 namespace gp {
 
-// Node state, 21: phi (attitude increment from the previous node / the anchor) | omega (body angular velocity) | p v a
-// (world) | bg | ba
-constexpr int NX = 21;
-constexpr int NY = 2 * NX;  // the window state y_k = (node k-1, node k)
-constexpr int kPhi = 0, kW = 3, kP = 6, kV = 9, kA = 12, kBg = 15, kBa = 18;
-using Vec21 = Eigen::Matrix<double, NX, 1>;
-using Mat21 = Eigen::Matrix<double, NX, NX>;
+// Node state, 18: phi (attitude increment from the previous node / the anchor) | omega (body angular velocity) | p v a
+// (world).  The biases are not node states: one pair (bg, ba) per window, constant between node k-1 and node k.
+// Window state y_k = (node k-1, node k, bg, ba), 42; kBg / kBa are offsets into it.
+constexpr int NX = 18;
+constexpr int NB = 6;         // bg | ba
+constexpr int NR = NX + NB;   // what survives a shift: node k and the biases
+constexpr int NY = 2 * NX + NB;
+constexpr int kPhi = 0, kW = 3, kP = 6, kV = 9, kA = 12;
+constexpr int kBg = 2 * NX, kBa = 2 * NX + 3;
+using Vec18 = Eigen::Matrix<double, NX, 1>;
+using Mat18 = Eigen::Matrix<double, NX, NX>;
+using Vec6 = Eigen::Matrix<double, NB, 1>;
+using VecR = Eigen::Matrix<double, NR, 1>;
+using MatR = Eigen::Matrix<double, NR, NR>;
 using Vec42 = Eigen::Matrix<double, NY, 1>;
 using Mat42 = Eigen::Matrix<double, NY, NY>;
 using Mat3x42 = Eigen::Matrix<double, 3, NY>;
