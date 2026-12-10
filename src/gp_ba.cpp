@@ -73,9 +73,12 @@ GpBA::GpBA(const GpBaParam& param) : param_(param) {
     CHECK_GE(param_.win_size, 2);
     CHECK_GT(param_.voxel_size, 0.0);
     CHECK_GE(param_.max_layer, 0);
-    CHECK_GT(param_.min_points, 0);
     CHECK_LE(param_.max_layer, 3);
     CHECK_GT(param_.min_points, 0);
+    CHECK_GT(param_.planar_ratio, 0.0);
+    CHECK_GE(param_.near_cells, 3);
+    CHECK_GT(param_.near_radius, 0.0);
+    CHECK_GT(param_.near_fit_dist, 0.0);
     CHECK_GT(param_.max_iter, 0);
 }
 
@@ -101,22 +104,24 @@ GpBA::Cell& GpBA::CellAt(const Vec3& pw, Root** root_out, int* index) {
         active_.push_back(&root);
     }
     std::vector<Cell>& cells = root.cells;
-    auto cell = std::find_if(cells.begin(), cells.end(), [idx](const Cell& c) { return c.idx == idx; });
-    if (cell == cells.end()) {
+    if (root.slot.empty()) root.slot.assign(1 << (3 * param_.max_layer), -1);
+    if (root.slot[idx] < 0) {
+        root.slot[idx] = static_cast<int16_t>(cells.size());
         cells.emplace_back();
         root.cell_cov.emplace_back(Mat9::Zero());
-        cell = cells.end() - 1;
-        cell->idx = idx;
+        cells.back().idx = idx;
     }
+    const auto cell = cells.begin() + root.slot[idx];
     if (root_out) *root_out = &root;
     if (index) *index = static_cast<int>(cell - cells.begin());
     return *cell;
 }
 
 // The layers top down: a node is judged only when its parent held min_points or more and was not planar
-// (Voxel-SLAM recut), a planar node is a plane, and a plane holding window points with lambda_0 / lambda_1 <=
-// ba_plane_ratio is a BA factor (Voxel-SLAM tras_opt). The cells' body-frame clusters are summed per node and window
-// frame first, so a frame is moved to the world once per node; the plane covariance is gathered for the planes only.
+// (Voxel-SLAM recut), a planar node is a plane, and a plane holding window points is a BA factor (Voxel-SLAM
+// tras_opt). The cells' body-frame clusters are summed per node and window frame first, so a frame is moved to the
+// world once per node; the plane covariance is gathered for the planes only. Each cell's world mean is kept for
+// MatchNear.
 void GpBA::RefitRoot(Root* root_ptr, Scratch* sc) const {
     const int W = static_cast<int>(frames_.size());
     const int base = frames_.empty() ? 0 : frames_.front().id;
@@ -138,6 +143,17 @@ void GpBA::RefitRoot(Root* root_ptr, Scratch* sc) const {
     root.planes.clear();
     root.factors.clear();
     PointCluster tr;
+    for (Cell& cell : cells) {
+        cell.in_plane = false;
+        PointCluster all = cell.fix;
+        for (const Cluster& c : cell.win) {
+            const Frame& f = frames_[c.id - base];
+            tr.Transform(c.clu, f.x.R, f.x.p);
+            all += tr;
+        }
+        cell.num = all.N;
+        cell.mean = all.N > 0 ? all.Mean() : Vec3::Zero();
+    }
     for (int layer = 0; layer <= L; ++layer) {
         const int num_nodes = 1 << (3 * layer);
         std::fill(touched.begin(), touched.begin() + num_nodes, 0);
@@ -168,13 +184,17 @@ void GpBA::RefitRoot(Root* root_ptr, Scratch* sc) const {
             if (total.N < param_.min_points) continue;
             const Eigen::SelfAdjointEigenSolver<Mat3> saes(total.Cov());
             const Vec3 eig = saes.eigenvalues();
+            const int leaf = layer * num_cells + n;
             if (!Planar(eig)) {
-                if (layer < L) split[layer * num_cells + n] = 1;
+                if (layer < L) split[leaf] = 1;
                 continue;
             }
             Mat9 cov = Mat9::Zero();
-            for (size_t k = 0; k < cells.size(); ++k)
-                if (cells[k].leaf == layer * num_cells + n) cov += root.cell_cov[k];
+            for (size_t k = 0; k < cells.size(); ++k) {
+                if (cells[k].leaf != leaf) continue;
+                cov += root.cell_cov[k];
+                cells[k].in_plane = true;
+            }
             Plane plane;
             plane.layer = layer;
             plane.node = n;
@@ -182,8 +202,9 @@ void GpBA::RefitRoot(Root* root_ptr, Scratch* sc) const {
             plane.normal = saes.eigenvectors().col(0);
             plane.var = PlaneCovariance(plane.center, saes.eigenvectors(), eig, total.N, cov);
             root.planes.push_back(plane);
-            if (total.N > node_fix[n].N && eig[0] <= param_.ba_plane_ratio * eig[1]) {
+            if (total.N > node_fix[n].N) {
                 Factor factor;
+                factor.layer = layer;
                 factor.fix = node_fix[n];
                 factor.clus.assign(node_win.begin() + n * W, node_win.begin() + (n + 1) * W);
                 root.factors.push_back(std::move(factor));
@@ -196,10 +217,12 @@ void GpBA::RefitRoot(Root* root_ptr, Scratch* sc) const {
     }
 }
 
-// refit the (dirty) active roots, then drop the ones without window points from active_
+// refit the (dirty) active roots, empty their cells that hold more than clear_points points and belong to no plane,
+// then drop the roots without window points from active_
 void GpBA::Refit(bool dirty_only) {
     const int n = static_cast<int>(active_.size());
-#pragma omp parallel num_threads(param_.num_threads) if (n > 64)
+    int cleared = 0;
+#pragma omp parallel num_threads(param_.num_threads) if (n > 64) reduction(+ : cleared)
     {
         Scratch scratch;
 #pragma omp for schedule(dynamic, 16)
@@ -208,8 +231,30 @@ void GpBA::Refit(bool dirty_only) {
             if (dirty_only && !root.dirty) continue;
             RefitRoot(&root, &scratch);
             root.dirty = false;
+            if (param_.clear_points <= 0) continue;
+            std::vector<Cell>& cells = root.cells;
+            size_t keep = 0;
+            for (size_t k = 0; k < cells.size(); ++k) {
+                int num = cells[k].fix.N;
+                for (const Cluster& c : cells[k].win) num += c.clu.N;
+                if (!cells[k].in_plane && num > param_.clear_points) {
+                    ++cleared;
+                    continue;
+                }
+                if (keep != k) {
+                    cells[keep] = std::move(cells[k]);
+                    root.cell_cov[keep] = root.cell_cov[k];
+                }
+                ++keep;
+            }
+            cells.resize(keep);
+            root.cell_cov.resize(keep);
+            std::fill(root.slot.begin(), root.slot.end(), -1);
+            for (size_t k = 0; k < cells.size(); ++k) root.slot[cells[k].idx] = static_cast<int16_t>(k);
+            root.active = std::any_of(cells.begin(), cells.end(), [](const Cell& c) { return !c.win.empty(); });
         }
     }
+    cleared_ += cleared;
     std::vector<Root*> still;
     for (Root* root : active_)
         if (root->active) still.push_back(root);
@@ -301,17 +346,31 @@ void GpBA::AddFrame(int64_t time_ns, const BaPose& pose, std::vector<BaPoint> po
 
 bool GpBA::MatchRoot(const VOXEL_LOCATION& loc, const Vec3& p, BaHit* hit) const {
     const auto it = map_.find(loc);
-    if (it == map_.end() || it->second.planes.empty()) return false;
+    if (it == map_.end() || it->second.planes.empty()) {
+        hit->miss = it == map_.end() ? 1 : 2;
+        return false;
+    }
+    // only the planes whose node holds the point (in a neighbour root: the cell nearest to it)
+    const int idx = CellIndex(p, loc);
     const Plane* best = nullptr;
     double best_dist = 0.0;
     for (const Plane& pl : it->second.planes) {
+        if (NodeOf(idx, pl.layer) != pl.node) continue;
         const double s = pl.normal.dot(p - pl.center);
         if (!best || std::abs(s) < std::abs(best_dist)) {
             best = &pl;
             best_dist = s;
         }
     }
-    if (std::abs(best_dist) >= param_.max_dist) return false;
+    if (!best) {
+        hit->miss = 2;
+        return false;
+    }
+    if (std::abs(best_dist) >= param_.max_dist) {
+        hit->miss = 3;
+        return false;
+    }
+    hit->miss = 0;
     hit->normal = best->normal;
     hit->d = -best->normal.dot(best->center);
     Eigen::Matrix<double, 1, 6> J;
@@ -320,16 +379,72 @@ bool GpBA::MatchRoot(const VOXEL_LOCATION& loc, const Vec3& p, BaHit* hit) const
     return true;
 }
 
+// The near_cells cell means nearest to p (its own cell and the 26 around it, within near_radius), a plane through
+// them by least squares; kept when every mean is within near_fit_dist of it and they are not on a line
+bool GpBA::MatchNear(const Vec3& p, BaHit* hit) const {
+    constexpr int kMaxNear = 16;
+    constexpr double kMinSpread = 0.05 * 0.05;  // [m^2] second eigenvalue of the means: not on a line
+    const int K = std::min(param_.near_cells, kMaxNear);
+    const double cell_size = param_.voxel_size / (1 << param_.max_layer);
+    const double r2 = param_.near_radius * param_.near_radius;
+    const Vec3 g = (p / cell_size).array().floor();
+    std::array<std::pair<double, const Vec3*>, kMaxNear> best;
+    int num = 0;
+    for (int dx = -1; dx <= 1; ++dx)
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dz = -1; dz <= 1; ++dz) {
+                const Vec3 center = (g + Vec3(dx + 0.5, dy + 0.5, dz + 0.5)) * cell_size;
+                const VOXEL_LOCATION loc(center, param_.voxel_size);
+                const auto it = map_.find(loc);
+                if (it == map_.end() || it->second.slot.empty()) continue;
+                const int k = it->second.slot[CellIndex(center, loc)];
+                if (k < 0) continue;
+                const Cell& cell = it->second.cells[k];
+                if (cell.num == 0) continue;
+                const double d2 = (cell.mean - p).squaredNorm();
+                if (d2 > r2) continue;
+                if (num == K && d2 >= best[K - 1].first) continue;
+                int i = num < K ? num++ : K - 1;
+                for (; i > 0 && best[i - 1].first > d2; --i) best[i] = best[i - 1];
+                best[i] = {d2, &cell.mean};
+            }
+    if (num < K) return false;
+    Vec3 c = Vec3::Zero();
+    for (int i = 0; i < K; ++i) c += *best[i].second;
+    c /= K;
+    Mat3 C = Mat3::Zero();
+    for (int i = 0; i < K; ++i) C += (*best[i].second - c) * (*best[i].second - c).transpose();
+    C /= K;
+    const Eigen::SelfAdjointEigenSolver<Mat3> saes(C);
+    if (saes.eigenvalues()[1] < kMinSpread) return false;
+    const Vec3 n = saes.eigenvectors().col(0);
+    for (int i = 0; i < K; ++i)
+        if (std::abs(n.dot(*best[i].second - c)) >= param_.near_fit_dist) return false;
+    if (std::abs(n.dot(p - c)) >= param_.max_dist) return false;
+    hit->miss = 0;
+    hit->normal = n;
+    hit->d = -n.dot(c);
+    hit->plane_sigma = 0.0;
+    hit->near = true;
+    return true;
+}
+
 bool GpBA::Query(const Vec3& p, BaHit* hit) const {
     const VOXEL_LOCATION loc(p, param_.voxel_size);
     if (MatchRoot(loc, p, hit)) return true;
+    const int miss = hit->miss;
     const Vec3 rel = p / param_.voxel_size - Vec3(loc.x, loc.y, loc.z);
     VOXEL_LOCATION near = loc;
     if (rel[0] > 0.75) near.x++; else if (rel[0] < 0.25) near.x--;
     if (rel[1] > 0.75) near.y++; else if (rel[1] < 0.25) near.y--;
     if (rel[2] > 0.75) near.z++; else if (rel[2] < 0.25) near.z--;
-    if (near == loc) return false;
-    return MatchRoot(near, p, hit);
+    if (!(near == loc)) {
+        if (MatchRoot(near, p, hit)) return true;
+        hit->miss = std::max(miss, hit->miss);
+    } else {
+        hit->miss = miss;
+    }
+    return MatchNear(p, hit);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -507,8 +622,10 @@ void GpBA::Optimize() {
     }
     const double moved = (xs.back().p - frames_.back().x.p).norm();
     for (int i = 0; i < W; ++i) frames_[i].x = xs[i];
-    LOG(INFO) << "GpBA: frame " << frames_.back().id << " planes " << factors_.size() << " cost " << residual0 << " -> " << std::min(residual1, residual2) << " moved " << moved
-              << " voxels " << map_.size();
+    int by_layer[3] = {0, 0, 0};
+    for (const Factor* f : factors_) ++by_layer[std::min(f->layer, 2)];
+    LOG(INFO) << "GpBA: frame " << frames_.back().id << " planes " << factors_.size() << " (" << by_layer[0] << "/" << by_layer[1] << "/" << by_layer[2] << ") cost " << residual0 << " -> " << std::min(residual1, residual2) << " moved " << moved
+              << " voxels " << map_.size() << " cleared " << cleared_;
 }
 
 }  // namespace kuma_lio

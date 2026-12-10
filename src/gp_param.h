@@ -160,12 +160,14 @@ class GpParam {
                 ba.max_layer = GpKey<int>(b, "max_layer");
                 ba.min_points = GpKey<int>(b, "min_points");
                 ba.planar_ratio = GpKey<double>(b, "planar_ratio");
-                ba.planar_eig = GpKey<double>(b, "planar_eig");
+                ba.near_cells = GpKey<int>(b, "near_cells");
+                ba.near_radius = GpKey<double>(b, "near_radius");
+                ba.near_fit_dist = GpKey<double>(b, "near_fit_dist");
                 ba.max_dist = GpKey<double>(b, "max_dist");
                 ba.max_fix_points = GpKey<int>(b, "max_fix_points");
-                ba.ba_plane_ratio = GpKey<double>(b, "ba_plane_ratio");
                 ba.max_iter = GpKey<int>(b, "max_iter");
                 ba.pose_var = GpKey<double>(b, "pose_var");
+                ba.clear_points = GpKey<int>(b, "clear_points");
                 ba.num_threads = num_threads;
                 ba_optimize = GpKey<bool>(b, "optimize");
                 fb_std_pos = GpKey<double>(b, "fb_std_pos");

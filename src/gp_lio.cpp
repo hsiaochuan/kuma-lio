@@ -293,9 +293,13 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
         pt.world_cov = it.R * pt.body_cov * it.R.transpose();
     }
     const double t_update = timer.ElapsedMiniSeconds(true);
-    if (gp_ba_)
+    if (gp_ba_) {
+        for (const GpPointData& pt : pt_meas) {
+            ++match_count_[pt.if_valid ? 0 : pt.miss];
+            match_count_[4] += pt.if_valid && pt.near;
+        }
         UpdateBAFrame();
-    else
+    } else
         InsertMapPoints();
     const double t_map = timer.ElapsedMiniSeconds(true);
     TimeProfiler::Instance().Add("gp/update", t_update + t_map);
@@ -304,6 +308,11 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
         LOG(INFO) << "Node at " << NS_TO_S(t_cur_ns) << " s: v " << x.segment<3>(NX + kV).transpose() << " bg "
                   << x.segment<3>(kBg).transpose() << " ba " << x.segment<3>(kBa).transpose() << " (std "
                   << P.block<3, 3>(kBa, kBa).diagonal().cwiseSqrt().transpose() << ")";
+        const double all = std::max<int64_t>(1, match_count_[0] + match_count_[1] + match_count_[2] + match_count_[3]);
+        if (gp_ba_)
+            LOG(INFO) << "GpBA match so far: matched " << match_count_[0] / all
+                      << " (by cell means " << match_count_[4] / all << ") no voxel " << match_count_[1] / all
+                      << " no plane " << match_count_[2] / all << " too far " << match_count_[3] / all;
     }
 }
 
@@ -384,6 +393,8 @@ int GP_LIO::Match() {
         if (gp_ba_) {
             BaHit plane;
             matched = gp_ba_->Query(pt.point_world, &plane);
+            pt.miss = matched ? 0 : plane.miss;
+            pt.near = matched && plane.near;
             if (matched) {
                 hit.normal = plane.normal;
                 hit.d = plane.d;

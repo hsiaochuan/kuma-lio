@@ -29,7 +29,7 @@ def main():
                                  "groundtour_hesai"),
                         default=["mcd_viral"])
     parser.add_argument("--sequences", nargs="+", help="Bag names without .bag")
-    parser.add_argument("--mode", choices=("lo", "lio"), default="lio")
+    parser.add_argument("--mode", choices=("lo", "lio"), default="lo")
     parser.add_argument("--data-root", type=Path, default=DATA)
     parser.add_argument("--output-root", type=Path, default=REPO / "result/test_results/gp")
     parser.add_argument("--start", type=float, default=0.0)

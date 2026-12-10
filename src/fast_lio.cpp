@@ -381,7 +381,8 @@ void FastLio::ProcessSubFrames(MeasureGroup& measures, int N) {
     x = sm_states[N - 1];
     const Mat3 Rt = x.R.transpose();
     Eigen::aligned_vector<FastLioPoint> all;
-    std::vector<Vec3> pos(measures.lidar_->size());
+    std::vector<Vec3> pos;
+    pos.reserve(measures.lidar_->size());
     all.reserve(measures.lidar_->size());
     for (int j = 0; j < N; ++j) {
         const Mat3 Rr = Rt * sm_states[j].R;

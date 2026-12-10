@@ -49,14 +49,16 @@ lba:
   frame_dt: 0.1              # [s] a BA frame (and a BA run) once the front end has accumulated this much
   voxel_size: 2.0            # [m] root voxel (as octo_map root_voxel)
   max_layer: 2               # layers below the root: 2^max_layer cells per axis
-  min_points: 5              # a node with fewer points waits for more
-  planar_ratio: 6.0          # plane when lambda_1 / lambda_0 >= this ...
-  planar_eig: 0.05           # ... or lambda_0 < this [m^2]
+  min_points: 5              # a node with fewer points is not judged
+  planar_ratio: 8.0          # plane when lambda_0 / lambda_1 < 1 / this (the only plane test)
+  near_cells: 5              # no map plane: a plane through the means of this many nearest cells ...
+  near_radius: 1.0           # ... each within this of the point [m] ...
+  near_fit_dist: 0.1         # ... and within this of the plane [m]
   max_dist: 0.5              # [m] point-to-plane distance of a match
   max_fix_points: 100        # fixed points per plane (Voxel-SLAM max_points), spread evenly over its cells
-  ba_plane_ratio: 0.12       # a plane enters the BA when lambda_0 / lambda_1 <= this (Voxel-SLAM tras_opt)
   max_iter: 5                # LM iterations per BA
   pose_var: 1.0e-4           # [m^2] added to every window point's covariance
+  clear_points: 0            # a cell with more points than this and in no plane is emptied (0: never)
   optimize: true             # false: the voxel map only (no BA, no feedback)
   fb_std_pos: 0.01           # endpoint position feedback regularisation [m]
   fb_std_ort: 0.01           # endpoint attitude feedback regularisation [rad]

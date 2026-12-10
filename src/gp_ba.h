@@ -43,25 +43,31 @@ namespace kuma_lio {
 //   window points is refit at the optimized poses (plane_update) for the matches of the next frame.
 //   Fixed points: max_fix_points per plane as in Voxel-SLAM, spread evenly over the cells of the node the cell ended
 //   in at the last refit (a layer-0 plane of 64 cells takes 2 per cell, a layer-2 one 100).
-//   Plane test and matching as OctoMap (src/octo_map.h): a node with min_points or more is a plane when
-//   lambda_1 >= planar_ratio lambda_0 or lambda_0 < planar_eig; a point matches the plane of its root voxel (then of
-//   one neighbour) with the smallest |distance|, below max_dist.
-//   BA (Voxel-SLAM tras_opt + LidarFactor): every plane with window points and lambda_0 / lambda_1 <=
-//   ba_plane_ratio costs the smallest eigenvalue of the covariance of all its points; poses (R, p) by LM, the
-//   oldest held.
+//   Plane test: a node with min_points or more is a plane when lambda_0 / lambda_1 < 1 / planar_ratio, the one
+//   criterion on every layer; a node that fails it is split, and every plane enters the BA.
+//   Matching: among the planes whose node holds the point (in its root voxel, then in one neighbour root for the cell
+//   nearest to the point), the one with the smallest |distance|, below max_dist. Without one, a plane is fitted to
+//   the world means of the near_cells cells nearest to the point (of its own and the 26 neighbouring cells, within
+//   near_radius) and used when every mean lies within near_fit_dist of it; it weighs a match like a map plane.
+//   BA (Voxel-SLAM tras_opt + LidarFactor): every plane with window points costs the smallest eigenvalue of the
+//   covariance of all its points; poses (R, p) by LM, the oldest held.
+//   Clearing: after a refit, a cell that holds more than clear_points points (fixed and window) and belongs to no plane
+//   is removed from its root voxel; it fills again from the next frames.
 struct GpBaParam {
     int win_size = 10;            // frames in the window
     double frame_dt = 0.1;        // [s] frame length (used by the caller)
     double voxel_size = 1.5;      // [m] root voxel edge
     int max_layer = 2;            // layers below the root: 2^max_layer cells per axis, at most 3
-    int min_points = 5;           // a node with fewer points is not a plane
-    double planar_ratio = 6.0;    // plane when lambda_1 / lambda_0 >= this ...
-    double planar_eig = 0.05;     // ... or lambda_0 < this [m^2]
+    int min_points = 5;           // a node with fewer points is not judged
+    double planar_ratio = 8.0;    // plane when lambda_0 / lambda_1 < 1 / this
+    int near_cells = 5;           // fallback match: a plane through the means of this many nearest cells ...
+    double near_radius = 1.0;     // ... each within this of the point [m] ...
+    double near_fit_dist = 0.1;   // ... and within this of the plane [m]
     double max_dist = 0.5;        // [m] point-to-plane distance of a match
     int max_fix_points = 100;     // fixed points per plane (Voxel-SLAM max_points), spread over its cells
-    double ba_plane_ratio = 0.12;  // a plane enters the BA when lambda_0 / lambda_1 <= this (Voxel-SLAM tras_opt)
     int max_iter = 3;             // LM iterations per BA
     double pose_var = 1e-4;       // [m^2] added to every window point's covariance
+    int clear_points = 0;         // a refit cell holding more points than this and in no plane is emptied (0: never)
     int num_threads = 4;
 };
 
@@ -80,6 +86,8 @@ struct BaHit {
     Vec3 normal = Vec3::Zero();
     double d = 0.0;            // normal . x + d = 0
     double plane_sigma = 0.0;  // variance of the point-to-plane distance due to the plane
+    int miss = 0;              // no match: 1 no map voxel, 2 a voxel without planes, 3 every plane >= max_dist away
+    bool near = false;         // matched a plane fitted to cell means (no map plane)
 };
 
 class GpBA {
@@ -105,6 +113,9 @@ class GpBA {
     struct Cell {
         int idx = 0;   // (ix << 2L) | (iy << L) | iz, L = max_layer
         int leaf = 0;  // the node it ended in at the last refit: layer * 8^L + node
+        bool in_plane = false;  // that node was a plane at the last refit
+        int num = 0;            // points (fixed and window) at the last refit, and their world mean
+        Vec3 mean = Vec3::Zero();
         PointCluster fix;  // world frame
         std::vector<Cluster> win;  // by frame id, ascending
         std::vector<Mat9, Eigen::aligned_allocator<Mat9>> win_cov;  // of the world-frame moments, by `win`
@@ -115,6 +126,7 @@ class GpBA {
         Mat6 var = Mat6::Zero();  // (normal, center)
     };
     struct Factor {
+        int layer = 0;
         PointCluster fix;                // world frame
         std::vector<PointCluster> clus;  // by window slot, body frame
     };
@@ -123,6 +135,7 @@ class GpBA {
         std::vector<Plane> planes;
         std::vector<Factor> factors;  // of `planes`, as of the last refit
         std::vector<Mat9, Eigen::aligned_allocator<Mat9>> cell_cov;  // by `cells`: moments of all their points
+        std::vector<int16_t> slot;    // by cell index: its position in `cells`, -1 when absent
         bool active = false;          // listed in active_
         bool dirty = false;           // took points since the last refit
     };
@@ -139,8 +152,9 @@ class GpBA {
     };
     using PoseVec = std::vector<BaPose, Eigen::aligned_allocator<BaPose>>;
 
+    // eig ascending; lambda_0 / lambda_1 < 1 / planar_ratio
     bool Planar(const Vec3& eig) const {
-        return eig[1] >= param_.planar_ratio * eig[0] || eig[0] < param_.planar_eig;
+        return eig[0] * param_.planar_ratio < eig[1];
     }
     int NodeOf(int idx, int layer) const {
         const int L = param_.max_layer, s = L - layer, mask = (1 << L) - 1;
@@ -152,6 +166,7 @@ class GpBA {
     void Refit(bool dirty_only);
     void Marginalize(const Frame& frame);
     bool MatchRoot(const VOXEL_LOCATION& loc, const Vec3& p, BaHit* hit) const;
+    bool MatchNear(const Vec3& p, BaHit* hit) const;
 
     void BuildFactors();
     double EvaluateLidar(const PoseVec& xs, Eigen::MatrixXd* hess, Eigen::VectorXd* jact) const;
@@ -162,6 +177,7 @@ class GpBA {
     std::vector<Root*> active_;
     std::deque<Frame, Eigen::aligned_allocator<Frame>> frames_;
     std::vector<const Factor*> factors_;
+    int cleared_ = 0;  // cells emptied by clear_points, in total
 };
 
 }  // namespace kuma_lio

@@ -56,6 +56,8 @@ struct GpPointData {
     gp::Row42 H;
     bool if_valid = false;  // matched to a map plane
     bool if_used = false;   // and passed the innovation gate
+    int miss = 0;           // GpBA: why unmatched (BaHit::miss)
+    bool near = false;      // GpBA: matched a plane of cell means
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 };
 struct GpImuData {
@@ -125,6 +127,7 @@ class GP_LIO {
     int64_t t_prev_ns = 0, t_cur_ns = 0;
     double dt_s = 0.0;
     int64_t num_window_ = 0;
+    int64_t match_count_[5] = {0, 0, 0, 0, 0};  // GpBA points of the final match: matched, miss 1 / 2 / 3, matched by cell means
 
     std::unique_ptr<OctoMap> octo_map;
     std::unique_ptr<GpBA> gp_ba_;
