@@ -26,7 +26,7 @@ gp:
   node_hz: 100  # CTE-MLO mapping/rate: 10 ms windows
   ds_scan_voxel: 0.0  # off: CTE-MLO downsamples each window
   ds_window_voxel: 0.2  # CTE-MLO filter_size_surf, VoxelGrid centroid per window
-  w_pt: 0.5  # variance of every match [m^2]; 7 GrandTour bags with BA: 0.01 / 0.05 / 0.2 / 0.5 sum 0.186 / 0.169 / 0.154 / 0.150
+  w_pt: 0.05  # variance of every match [m^2]; 18 bags, rank vs paper methods 2.00 (0.5: 2.39, ETH-3 0.632, ARC-4 3.92 with degen_eig); 0.1 / 0.03: ETH-3 0.070 / 0.035
   uncertainty_scale: 0.25  # blend between constant and scan-normalized covariance weights
   range_err: 0.02
   angle_err: 0.05
