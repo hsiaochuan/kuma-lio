@@ -1,0 +1,80 @@
+# GP-LIO, MCD-VIRAL KTH (handheld Livox Mid-70 + VN200); a copy of mcd_viral_tuhh.yaml (KTH's LIO values not tuned).
+# LiDAR input, map and motion prior are those of mcd_viral_tuhh_lo.yaml (CTE-MLO's); only the IMU is added. With
+# qc 1e2-1e4 a VN200-class IMU cannot hold the GP (NaN at rest on NTU VIRAL / MCD ATV), so the motion prior stays
+# the LO one. 2026-12-05, full bags, slam_test ATE: tuhh_night_09 0.783 (LO 0.829), with mcd_viral_ntu.yaml's values
+# ntu_day_02 0.159 (LO 0.163).
+common:
+  lid_topic: "/livox/lidar"
+  imu_topic: "/vn200/imu"
+  imu_enable: true
+  ba_enable: false  # CTE-MLO's local map (octo_map:), no BA
+  acc_ratio: false
+  lidar_time_offset: 0
+
+num_threads: 4
+lidar_type: LIVOX
+# Livox points are dropped when any bit of this mask is set in their tag: 32 drops return numbers 2 and 3 only (FAST-LIO's rule); unused for other lidars
+livox_tag_mask: 0  # CTE-MLO avia_handler: every return
+blind: 1.0  # CTE-MLO preprocess/blind
+point_filter_num: 1  # CTE-MLO preprocess/point_filter_num
+det_range: 1000.0  # CTE-MLO has no range cut
+extrin_t_il: [0.02, 0.0, 0.037]  # CTE-MLO mapping/extrinsic_T
+extrin_R_il: [1.000, 0.000, 0.000,
+              0.000, -1.000, 0.000,
+              0.000, 0.000, -1.000]
+bag_save_en: false
+gp:
+  node_hz: 100  # CTE-MLO mapping/rate: 10 ms windows
+  ds_scan_voxel: 0.0  # off: CTE-MLO downsamples each window
+  ds_window_voxel: 0.2  # CTE-MLO filter_size_surf, VoxelGrid centroid per window
+  w_pt: 0.01  # CTE-MLO mapping/pc_cov, the variance of every match [m^2] (as LO)
+  uncertainty_scale: 0.25  # blend between constant and scan-normalized covariance weights
+  range_err: 0.02
+  angle_err: 0.05
+  map_pose_var: 1.0e-4
+  max_residual: 0.5    # a matched point is used when |point-to-plane| < this or the prior pins it (H P H^T < w_pt) [m]
+  imu_acc_chi2: 11.345  # accelerometer chi-square gate, 3 dof (11.345 = 99%)
+  # motion priors (the only motion hyperparameters): PSDs of jerk and angular acceleration, bias random walks
+  qc_pos: 0.05  # [m^2/s^5] 6 short MCD bags vs CTE-MLO: 0.05/0.05 wins 4, ties 2 (sum 4.69 vs 6.72); 0.005 diverges on 3
+  qc_rot: 0.05  # [rad^2/s^3] (CTE-MLO's acc/gyr_cov 0.5 per 10 ms step is 0.005)
+  qc_bg: 0.0      # RESPLE has no bias random walk
+  qc_ba: 0.0
+  # prior of the first node (start at rest, attitude from gravity)
+  P0_rot: 2.0e-6
+  P0_omega: 1.0e-2
+  P0_pos: 2.0e-6
+  P0_vel: 1.0e-2
+  P0_acc: 1.0
+  P0_bg: [1.0e-3, 1.0e-3, 1.0e-3]  # RESPLE has 0.2: the GP then lets the bias absorb a LiDAR-driven spin at rest (kth_night_05 diverged)
+  P0_ba: [0.2, 0.2, 0.2]
+  # per-sample IMU noise variances (RESPLE's)
+  cov_acc: [1.0, 1.0, 1.0]  # tn09 / nd02: 0.25 worse
+  cov_gyro: [0.001, 0.001, 0.001]  # 0.01: tn09 0.795, nd02 0.165; 0.1 worse
+# the local map: flat voxel map (fixed cell grid, re-judged every refit) + LiDAR-only sliding-window BA (src/gp_ba.h). One frame per frame_dt; after every BA its newest pose softly corrects the joint GP window mean
+lba:
+  win_size: 10
+  frame_dt: 0.1              # [s] a BA frame (and a BA run) once the front end has accumulated this much
+  voxel_size: 1.5            # [m] root voxel (as octo_map root_voxel)
+  max_layer: 2               # layers below the root: 2^max_layer cells per axis
+  min_points: 5              # a node with fewer points is not judged
+  planar_ratio: 8.0          # plane when lambda_0 / lambda_1 < 1 / this (the only plane test)
+  near_cells: 5              # no map plane: a plane through the means of this many nearest cells ...
+  near_radius: 1.0           # ... each within this of the point [m] ...
+  near_fit_dist: 0.1         # ... and within this of the plane [m]
+  max_dist: 0.5              # [m] point-to-plane distance of a match
+  max_fix_points: 100        # fixed points per plane (Voxel-SLAM max_points), spread evenly over its cells
+  max_iter: 3                # LM iterations per BA
+  degen_eig: 0.5             # no BA update along free-pose Hessian eigenvectors below this (0: off)
+  pose_var: 1.0e-4           # [m^2] added to every window point's covariance
+  clear_points: 0            # a cell with more points than this and in no plane is emptied (0: never)
+  optimize: true             # false: the voxel map only (no BA, no feedback)
+  fb_std_pos: 0.01           # endpoint position feedback regularisation [m]
+  fb_std_ort: 0.01           # endpoint attitude feedback regularisation [rad]
+# ba_enable false: the local map of CTE-MLO (src/octo_map.h), values of its MCD config
+octo_map:
+  root_voxel: 1.5      # [m] root_surf_voxel_size
+  max_layer: 2
+  min_points: 5
+  planar_ratio: 6.0    # plane when lambda_1 / lambda_0 >= this ...
+  planar_eig: 0.05     # ... or lambda_0 < this [m^2]
+  max_dist: 0.5        # [m] point-to-plane distance of a match

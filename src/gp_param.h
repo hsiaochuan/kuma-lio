@@ -166,6 +166,7 @@ class GpParam {
                 ba.max_dist = GpKey<double>(b, "max_dist");
                 ba.max_fix_points = GpKey<int>(b, "max_fix_points");
                 ba.max_iter = GpKey<int>(b, "max_iter");
+                ba.degen_eig = GpKey<double>(b, "degen_eig");
                 ba.pose_var = GpKey<double>(b, "pose_var");
                 ba.clear_points = GpKey<int>(b, "clear_points");
                 ba.num_threads = num_threads;

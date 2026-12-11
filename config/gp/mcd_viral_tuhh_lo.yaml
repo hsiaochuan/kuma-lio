@@ -1,3 +1,4 @@
+# MCD TUHH sequences (handheld Livox).
 # LiDAR-only GP with the GpBA map and LiDAR-only BA (no IMU). Point input, windows, downsampling, point weight and the
 # initial covariance are CTE-MLO's (benchmark_methods/configs/ctemlo/mcd*.yaml); qc_pos / qc_rot are the GP's own
 common:
@@ -61,6 +62,7 @@ lba:
   max_dist: 0.5              # [m] point-to-plane distance of a match
   max_fix_points: 100        # fixed points per plane (Voxel-SLAM max_points), spread evenly over its cells
   max_iter: 3                # LM iterations per BA
+  degen_eig: 0.0             # off: TUHH as in paper/GRECO.tex (0.5 rescues tuhh_night_07 but costs tuhh_day_02)
   pose_var: 1.0e-4           # [m^2] added to every window point's covariance
   clear_points: 0            # a cell with more points than this and in no plane is emptied (0: never)
   optimize: true             # false: the voxel map only (no BA, no feedback)

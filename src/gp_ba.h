@@ -49,6 +49,7 @@ namespace kuma_lio {
 //   nearest to the point), the one with the smallest |distance|, below max_dist. Without one, a plane is fitted to
 //   the world means of the near_cells cells nearest to the point (of its own and the 26 neighbouring cells, within
 //   near_radius) and used when every mean lies within near_fit_dist of it; it weighs a match like a map plane.
+//   BA degeneracy: no update along free-pose Hessian eigenvectors with an eigenvalue below degen_eig.
 //   BA (Voxel-SLAM tras_opt + LidarFactor): every plane with window points costs the smallest eigenvalue of the
 //   covariance of all its points; poses (R, p) by LM, the oldest held.
 //   Clearing: after a refit, a cell that holds more than clear_points points (fixed and window) and belongs to no plane
@@ -66,6 +67,7 @@ struct GpBaParam {
     double max_dist = 0.5;        // [m] point-to-plane distance of a match
     int max_fix_points = 100;     // fixed points per plane (Voxel-SLAM max_points), spread over its cells
     int max_iter = 3;             // LM iterations per BA
+    double degen_eig = 0.5;       // BA: no update along free-pose Hessian eigenvectors below this (0: off)
     double pose_var = 1e-4;       // [m^2] added to every window point's covariance
     int clear_points = 0;         // a refit cell holding more points than this and in no plane is emptied (0: never)
     int num_threads = 4;

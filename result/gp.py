@@ -47,16 +47,16 @@ def main():
     suffix = "_lo" if args.mode == "lo" else ""
     datasets = {
         "mcd_viral": (mcd / "bag", mcd / "ground_truth", {
-            "ntu_*.bag": f"mcd_viral_atv{suffix}.yaml",
-            "kth_*.bag": f"mcd_viral_handheld{suffix}.yaml",
-            "tuhh_*.bag": f"mcd_viral_handheld{suffix}.yaml",
+            "ntu_*.bag": f"mcd_viral_ntu{suffix}.yaml",
+            "kth_*.bag": f"mcd_viral_kth{suffix}.yaml",
+            "tuhh_*.bag": f"mcd_viral_tuhh{suffix}.yaml",
         }),
         "hilti_2023": (hilti, hilti / "groundtruth", {
             "site*_handheld_*.bag": "hilti_2023_handheld_lo.yaml",
         }),
         "ntu_viral": (ntu, ntu / "groundtruth", {"*.bag": f"ntu_viral{suffix}.yaml"}),
         "mcd_viral_ouster": (mcd_viral_ouster, mcd_viral_ouster / "groundtruth", {
-            "tuhh_*.bag": f"mcd_viral_ouster_handheld{suffix}.yaml"
+            "tuhh_*.bag": f"mcd_viral_ouster_tuhh{suffix}.yaml"
         }),
         "groundtour_hesai": (groundtour, groundtour_gt, {"*.bag": f"groundtour_hesai{suffix}.yaml"}),
     }

@@ -75,7 +75,7 @@ class BagQueue {
 };
 }  // namespace
 
-DEFINE_string(config_file, "./config/gp/mcd_viral_atv.yaml", "path to config file");
+DEFINE_string(config_file, "./config/gp/mcd_viral_ntu.yaml", "path to config file");
 DEFINE_string(bag_file, "", "path to the ros bag");
 DEFINE_string(output_dir, "", "save the result to the dir");
 DEFINE_double(start, 0.0, "start time in seconds from beginning of bag");

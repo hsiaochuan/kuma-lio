@@ -582,6 +582,11 @@ void GpBA::Optimize() {
     for (int i = 0; i < W; ++i) xs[i] = frames_[i].x;
 
     double u = 0.01, v = 2;
+    // degenerate directions of the free poses (Hessian eigenvalue below degen_eig) get no update (Zhang et al.,
+    // "On degeneracy of optimization-based state estimation problems", ICRA 2016: solution remapping)
+    const int m = n - kPose;
+    Eigen::MatrixXd keep;  // projector onto the well-constrained directions, when any is degenerate
+    int degen = 0;
     Eigen::MatrixXd Hess(n, n), D = Eigen::MatrixXd::Zero(n, n);
     Eigen::VectorXd JacT(n), dxi(n);
     double residual0 = 0.0, residual1 = 0.0, residual2 = 0.0;
@@ -596,9 +601,21 @@ void GpBA::Optimize() {
             Hess.leftCols(kPose).setZero();
             Hess.block<kPose, kPose>(0, 0).setIdentity();
             JacT.head(kPose).setZero();
+            if (param_.degen_eig > 0.0) {
+                const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(Hess.bottomRightCorner(m, m));
+                int k = 0;
+                while (k < m && es.eigenvalues()(k) < param_.degen_eig) ++k;
+                if (k > 0) {
+                    const Eigen::MatrixXd good = es.eigenvectors().rightCols(m - k);
+                    keep = good * good.transpose();
+                }
+                if (iter == 0) degen = k;
+                if (k == 0) keep.resize(0, 0);
+            }
         }
         D.diagonal() = Hess.diagonal();
         dxi = (Hess + u * D).ldlt().solve(-JacT);
+        if (keep.size() > 0) dxi.tail(m) = keep * dxi.tail(m);
         for (int j = 0; j < W; ++j) {
             xs_temp[j].R = xs[j].R * ExpMat(Vec3(dxi.segment<3>(kPose * j)));
             xs_temp[j].p = xs[j].p + dxi.segment<3>(kPose * j + 3);
@@ -625,7 +642,7 @@ void GpBA::Optimize() {
     int by_layer[3] = {0, 0, 0};
     for (const Factor* f : factors_) ++by_layer[std::min(f->layer, 2)];
     LOG(INFO) << "GpBA: frame " << frames_.back().id << " planes " << factors_.size() << " (" << by_layer[0] << "/" << by_layer[1] << "/" << by_layer[2] << ") cost " << residual0 << " -> " << std::min(residual1, residual2) << " moved " << moved
-              << " voxels " << map_.size() << " cleared " << cleared_;
+              << " voxels " << map_.size() << " cleared " << cleared_ << " degenerate " << degen;
 }
 
 }  // namespace kuma_lio

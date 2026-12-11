@@ -58,6 +58,7 @@ lba:
   max_dist: 0.5              # [m] point-to-plane distance of a match
   max_fix_points: 100        # fixed points per plane (Voxel-SLAM max_points), spread evenly over its cells
   max_iter: 3                # LM iterations per BA
+  degen_eig: 0.5             # no BA update along free-pose Hessian eigenvectors below this (0: off)
   pose_var: 1.0e-4           # [m^2] added to every window point's covariance
   clear_points: 0            # a cell with more points than this and in no plane is emptied (0: never)
   optimize: true             # false: the voxel map only (no BA, no feedback)
