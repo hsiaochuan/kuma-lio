@@ -99,6 +99,7 @@ struct FastLioPoint {
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
     Vec3 body = Vec3::Zero();   // undistorted to the end of the frame, IMU frame
     Mat3 var = Mat3::Zero();    // covariance of `body`
+    float intensity = 0.f;       // of the raw return, written to the saved scans
     Vec3 world = Vec3::Zero();
     Vec3 normal = Vec3::Zero();
     double residual = 0.0;
@@ -163,15 +164,14 @@ class FastLio {
 
     // Voxel-SLAM IMUEKF::motion_blur: x to `end_ns`, and the frame's points to that instant, LiDAR frame.
     void Propagate(const MeasureGroup& measures, int64_t end_ns, std::vector<Vec3>* scan);
-    std::vector<Vec3> UniformSample(const std::vector<Vec3>& scan, double size) const;
-    // Indices of the points UniformSample keeps.
+    // Indices of the points kept: one per voxel of edge `size`.
     std::vector<size_t> UniformSampleIndices(const std::vector<Vec3>& scan, double size) const;
     // FR-LIO Eq. 1: how many sub-frames this frame is cut into, from the spread of its IMU samples.
     int SubFrameCount(const MeasureGroup& measures) const;
     // FR-LIO: n updates on slices of the frame, a backward smoother over their states, and the frame's points
     // re-expressed at the frame end with the smoothed poses.  Leaves x at the frame end and `points` as one frame.
     void ProcessSubFrames(MeasureGroup& measures, int N);
-    void SetPoints(const std::vector<Vec3>& scan);
+    void SetPoints(const std::vector<Vec3>& scan, const PointCloud& cloud, const std::vector<size_t>& keep);
     int Match();
     // Voxel-SLAM lio_state_estimation on the nav state; in LIGO mode the TDCP rows of the frame end (tdcp_) join
     // the LiDAR rows.  False when the matched planes leave a direction unobserved.

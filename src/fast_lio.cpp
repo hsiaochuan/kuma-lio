@@ -194,23 +194,17 @@ std::vector<size_t> FastLio::UniformSampleIndices(const std::vector<Vec3>& scan,
     return out;
 }
 
-std::vector<Vec3> FastLio::UniformSample(const std::vector<Vec3>& scan, double size) const {
-    const std::vector<size_t> idx = UniformSampleIndices(scan, size);
-    std::vector<Vec3> out;
-    out.reserve(idx.size());
-    for (const size_t i : idx) out.push_back(scan[i]);
-    return out;
-}
-
-void FastLio::SetPoints(const std::vector<Vec3>& scan) {
+void FastLio::SetPoints(const std::vector<Vec3>& scan, const PointCloud& cloud, const std::vector<size_t>& keep) {
     const Mat3 R_il = param->extrin_il_.q_.toRotationMatrix();
     const Vec3 t_il = param->extrin_il_.t_;
     points.clear();
-    points.resize(scan.size());
-    for (size_t i = 0; i < scan.size(); ++i) {
+    points.resize(keep.size());
+    for (size_t i = 0; i < keep.size(); ++i) {
         FastLioPoint& pt = points[i];
-        pt.body = R_il * scan[i] + t_il;
-        pt.var = R_il * BodyPointCov(scan[i], param->lba_.range_err, param->lba_.angle_err) * R_il.transpose();
+        const Vec3& p = scan[keep[i]];
+        pt.body = R_il * p + t_il;
+        pt.var = R_il * BodyPointCov(p, param->lba_.range_err, param->lba_.angle_err) * R_il.transpose();
+        pt.intensity = cloud.points[keep[i]].intensity;
     }
 }
 
@@ -347,9 +341,10 @@ void FastLio::ProcessSubFrames(MeasureGroup& measures, int N) {
         Propagate(slice, tj, &scan);
         nodes[j].phi = phi_;
         nodes[j].prior = x;
-        std::vector<Vec3> down = UniformSample(scan, fast_opt.down_size);
-        if (static_cast<int>(down.size()) < kMinScanPoints / N) down = UniformSample(scan, fast_opt.down_size / 2);
-        SetPoints(down);
+        std::vector<size_t> keep = UniformSampleIndices(scan, fast_opt.down_size);
+        if (static_cast<int>(keep.size()) < kMinScanPoints / N)
+            keep = UniformSampleIndices(scan, fast_opt.down_size / 2);
+        SetPoints(scan, *slice.lidar_, keep);
         tdcp_.valid = tdcp_valid && last;  // the epoch is at the frame end: its rows are the last slice's
         if (!points.empty()) {
             if (IteratedUpdate()) {
@@ -439,9 +434,9 @@ void FastLio::ProcessMeasurement(MeasureGroup& measures) {
         Propagate(measures, measures.mea_end_, &scan);
 
         const double down_size = param->fast_lio_.down_size;
-        std::vector<Vec3> down = UniformSample(scan, down_size);
-        if (static_cast<int>(down.size()) < kMinScanPoints) down = UniformSample(scan, down_size / 2);
-        SetPoints(down);
+        std::vector<size_t> keep = UniformSampleIndices(scan, down_size);
+        if (static_cast<int>(keep.size()) < kMinScanPoints) keep = UniformSampleIndices(scan, down_size / 2);
+        SetPoints(scan, *measures.lidar_, keep);
 
         if (!points.empty()) {
             if (IteratedUpdate()) {

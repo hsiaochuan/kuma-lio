@@ -30,7 +30,22 @@
 #include "stamp_pose.h"
 namespace po = boost::program_options;
 namespace fs = boost::filesystem;
-using PointType = pcl::PointXYZI;
+// intensity is the LiDAR's; the index of the scan a point comes from rides in `curvature` (the one float the
+// uniform sampling carries along with it) and is written out as `scan_index`
+using PointType = pcl::PointXYZINormal;
+// Binary little-endian PLY: x y z intensity scan_index
+bool SavePly(const std::string& fname, const pcl::PointCloud<PointType>& cloud) {
+    std::ofstream ofs(fname, std::ios::binary);
+    ofs << "ply\nformat binary_little_endian 1.0\nelement vertex " << cloud.size() << "\n";
+    for (const char* name : {"x", "y", "z", "intensity", "scan_index"}) ofs << "property float " << name << "\n";
+    ofs << "end_header\n";
+    for (const PointType& p : cloud.points) {
+        const float v[5] = {p.x, p.y, p.z, p.intensity, p.curvature};
+        ofs.write(reinterpret_cast<const char*>(v), sizeof(v));
+    }
+    ofs.close();
+    return static_cast<bool>(ofs);
+}
 bool LoadPoints(const std::string& points_fname, pcl::PointCloud<PointType>& points) {
     std::string ext = fs::path(points_fname).extension().string();
     if (ext == ".pcd") {
@@ -162,9 +177,7 @@ int main(int argc, char** argv) {
             continue;
         }
         pcl::transformPointCloud(*points, *points, pose.matrix());
-        for (int j = 0; j < points->size(); ++j) {
-            points->points[j].intensity = i;
-        }
+        for (PointType& p : points->points) p.curvature = static_cast<float>(i);
         *merged_cloud += *points;
     }
 
@@ -179,6 +192,9 @@ int main(int argc, char** argv) {
     std::cout << "Merged " << merged_cloud->points.size() << " points from " << start_idx << " to " << end_idx
               << std::endl;
     std::cout << "Saving " << merged_cloud->size() << " points to " << output_fname << std::endl;
-    pcl::io::savePLYFileBinary(output_fname, *merged_cloud);
+    if (!SavePly(output_fname, *merged_cloud)) {
+        std::cerr << "Failed to save " << output_fname << std::endl;
+        return 1;
+    }
     return 0;
 }

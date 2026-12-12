@@ -370,6 +370,7 @@ void LaserMapping::PostUpdateFastLio() {
             for (const FastLioPoint& pt : fast_lio_->points) {
                 Point point{};
                 point.getVector3fMap() = pt.body.cast<float>();  // with traj_log.txt, what run_pgo and run_clean read
+                point.intensity = pt.intensity;
                 point.SetTimeNs(time_ns);
                 save_points->push_back(point);
             }

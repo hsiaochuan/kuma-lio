@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -36,6 +37,7 @@
 #include <boost/progress.hpp>
 
 #include <pcl/common/io.h>
+#include <pcl/conversions.h>
 #include <pcl/features/normal_3d_omp.h>
 #include <pcl/filters/statistical_outlier_removal.h>
 #include <pcl/io/ply_io.h>
@@ -198,14 +200,16 @@ class Rimls {
 
 // Binary little-endian PLY with pcl::PointXYZINormal's field names (what pcl::io::savePLYFile writes, so
 // pcl::io::loadPLYFile reads it back), written block by block as the points are projected: the whole output cloud
-// is never held.  Each vertex is kPlyFloats floats: x y z intensity normal_x normal_y normal_z curvature.
+// is never held.  Each vertex is floats: x y z intensity normal_x normal_y normal_z curvature, then scan_index
+// (run_merge's) when the input has it.
 constexpr int kPlyFloats = 8;
-std::unique_ptr<std::ofstream> OpenPly(const std::string& fname, size_t num_points) {
+std::unique_ptr<std::ofstream> OpenPly(const std::string& fname, size_t num_points, bool with_scan_index) {
     std::unique_ptr<std::ofstream> ofs(new std::ofstream(fname, std::ios::binary));
     if (!*ofs) return nullptr;
     *ofs << "ply\nformat binary_little_endian 1.0\nelement vertex " << num_points << "\n";
     for (const char* name : {"x", "y", "z", "intensity", "normal_x", "normal_y", "normal_z", "curvature"})
         *ofs << "property float " << name << "\n";
+    if (with_scan_index) *ofs << "property float scan_index\n";
     *ofs << "end_header\n";
     return ofs;
 }
@@ -242,25 +246,40 @@ int main(int argc, char** argv) {
         return vm.count("help") ? 0 : 1;
     }
 
-    // 1) load, keep the finite points: x y z in `cloud`, the intensities apart
+    // 1) load, keep the finite points: x y z in `cloud`, the intensities and scan indices apart
     Cloud::Ptr cloud(new Cloud);
-    std::vector<float> intensity;
+    std::vector<float> intensity, scan_index;  // scan_index stays empty when the input has none
     {
         pcl::PointCloud<pcl::PointXYZI> raw;
-        if (pcl::io::loadPLYFile(input_fname, raw) != 0) {
-            std::cerr << "[ERROR] Failed to load " << input_fname << std::endl;
-            return 1;
+        std::vector<float> raw_index;
+        {
+            pcl::PCLPointCloud2 blob;
+            if (pcl::io::loadPLYFile(input_fname, blob) != 0) {
+                std::cerr << "[ERROR] Failed to load " << input_fname << std::endl;
+                return 1;
+            }
+            pcl::fromPCLPointCloud2(blob, raw);
+            for (const pcl::PCLPointField& field : blob.fields) {
+                if (field.name != "scan_index" || field.datatype != pcl::PCLPointField::FLOAT32) continue;
+                raw_index.resize(raw.size());
+                for (size_t i = 0; i < raw.size(); ++i)
+                    std::memcpy(&raw_index[i], &blob.data[i * blob.point_step + field.offset], sizeof(float));
+            }
         }
         long finite = 0;
         for (const auto& p : raw.points)
             if (std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z)) ++finite;
         cloud->reserve(finite);
         intensity.reserve(finite);
-        for (const auto& p : raw.points)
+        if (!raw_index.empty()) scan_index.reserve(finite);
+        for (size_t i = 0; i < raw.size(); ++i) {
+            const auto& p = raw[i];
             if (std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z)) {
                 cloud->push_back(pcl::PointXYZ(p.x, p.y, p.z));
                 intensity.push_back(p.intensity);
+                if (!raw_index.empty()) scan_index.push_back(raw_index[i]);
             }
+        }
     }
     std::cout << "[INFO] Loaded " << cloud->size() << " points from " << input_fname << std::endl;
 
@@ -284,6 +303,11 @@ int main(int argc, char** argv) {
                   << std::endl;
         cloud = filtered;
         intensity.swap(filtered_intensity);
+        if (!scan_index.empty()) {
+            std::vector<float> filtered_index(kept.size());
+            for (size_t j = 0; j < kept.size(); ++j) filtered_index[j] = scan_index[kept[j]];
+            scan_index.swap(filtered_index);
+        }
     }
     if (cloud->size() <= size_t(prm.k)) {
         std::cerr << "[ERROR] " << cloud->size() << " points, not more than k = " << prm.k << std::endl;
@@ -346,7 +370,9 @@ int main(int argc, char** argv) {
 
     // 5) RIMLS projection of every point, written out block by block.  RIMLS reads only the input points and the
     // PCA normals, never the projected points, so a block can go to the file as soon as it is done.
-    std::unique_ptr<std::ofstream> ofs = OpenPly(output_fname, size_t(n));
+    const bool with_scan_index = !scan_index.empty();
+    const int stride = kPlyFloats + (with_scan_index ? 1 : 0);
+    std::unique_ptr<std::ofstream> ofs = OpenPly(output_fname, size_t(n), with_scan_index);
     if (!ofs) {
         std::cerr << "[ERROR] Failed to save " << output_fname << std::endl;
         return 1;
@@ -356,14 +382,14 @@ int main(int argc, char** argv) {
         const Rimls rimls(cloud, knn, pca, radii, prm);
         std::cout << "[INFO] RIMLS projection" << std::endl;
         boost::progress_display bar_project(n);
-        std::vector<float> buf(size_t(kBlock) * kPlyFloats);
+        std::vector<float> buf(size_t(kBlock) * stride);
         for (long begin = 0; begin < n; begin += kBlock) {
             const long end = std::min(n, begin + kBlock);
 #pragma omp parallel for schedule(dynamic, kProgressBlock) reduction(+ : failed)
             for (long i = begin; i < end; ++i) {
                 Eigen::Vector3d p, nrm;
                 if (!rimls.Project(int(i), &p, &nrm)) ++failed;
-                float* o = &buf[size_t(i - begin) * kPlyFloats];
+                float* o = &buf[size_t(i - begin) * stride];
                 o[0] = float(p.x());
                 o[1] = float(p.y());
                 o[2] = float(p.z());
@@ -372,10 +398,11 @@ int main(int argc, char** argv) {
                 o[5] = float(nrm.y());
                 o[6] = float(nrm.z());
                 o[7] = pca[i].w();  // the PCA curvature
+                if (with_scan_index) o[8] = scan_index[i];
                 Tick(bar_project, i);
             }
             ofs->write(reinterpret_cast<const char*>(buf.data()),
-                       std::streamsize(size_t(end - begin) * kPlyFloats * sizeof(float)));
+                       std::streamsize(size_t(end - begin) * stride * sizeof(float)));
         }
         bar_project += n % kProgressBlock;
     }
