@@ -21,6 +21,8 @@
 // SOFTWARE.
 
 #include "gp_ba.h"
+#include "time_profiler.h"
+#include "timer.h"
 
 #include <glog/logging.h>
 #include <Eigen/Eigenvalues>
@@ -312,6 +314,7 @@ void GpBA::AddFrame(int64_t time_ns, const BaPose& pose, std::vector<BaPoint> po
     frame.points = std::move(points);
     frames_.push_back(std::move(frame));
     const Frame& cur = frames_.back();
+    Timer t_part;
     // cut_voxel: the frame into its cells right away
     std::vector<std::pair<Root*, int>> fresh;  // the cells this frame opened a cluster in
     for (const BaPoint& pt : cur.points) {
@@ -330,18 +333,25 @@ void GpBA::AddFrame(int64_t time_ns, const BaPose& pose, std::vector<BaPoint> po
                     &cell.win_cov.back());
     }
     for (const auto& rc : fresh) rc.first->cell_cov[rc.second] += rc.first->cells[rc.second].win_cov.back();
+    TimeProfiler& prof = TimeProfiler::Instance();
+    prof.Add("ba/1_insert", t_part.ElapsedMiniSeconds(true));
     // refit of the touched voxels, then the BA over the planes of every voxel the window sees
     Refit(true);
+    prof.Add("ba/2_refit_touched", t_part.ElapsedMiniSeconds(true));
     if (optimize && frames_.size() >= 2) {
         BuildFactors();
+        prof.Add("ba/3_factors", t_part.ElapsedMiniSeconds(true));
         if (!factors_.empty()) Optimize();
+        prof.Add("ba/4_optimize", t_part.ElapsedMiniSeconds(true));
     }
     if (static_cast<int>(frames_.size()) >= param_.win_size) {
         Marginalize(frames_.front());
         frames_.pop_front();
+        prof.Add("ba/5_marginalize", t_part.ElapsedMiniSeconds(true));
     }
     // plane_update at the optimized poses, for the next frame's matches
     Refit(false);
+    prof.Add("ba/2_refit_all", t_part.ElapsedMiniSeconds(true));
 }
 
 bool GpBA::MatchRoot(const VOXEL_LOCATION& loc, const Vec3& p, BaHit* hit) const {
@@ -591,7 +601,9 @@ void GpBA::Optimize() {
     Eigen::VectorXd JacT(n), dxi(n);
     double residual0 = 0.0, residual1 = 0.0, residual2 = 0.0;
     bool calc_hess = true;
+    int lm_iters = 0;
     for (int iter = 0; iter < param_.max_iter; ++iter) {
+        ++lm_iters;
         if (calc_hess) {
             Hess.setZero();
             JacT.setZero();
@@ -637,6 +649,7 @@ void GpBA::Optimize() {
         }
         if (std::abs((residual1 - residual2) / residual1) < 1e-6) break;
     }
+    TimeProfiler::Instance().Add("ba/4_lm_iterations", lm_iters);  // a count, not ms
     const double moved = (xs.back().p - frames_.back().x.p).norm();
     for (int i = 0; i < W; ++i) frames_[i].x = xs[i];
     int by_layer[3] = {0, 0, 0};

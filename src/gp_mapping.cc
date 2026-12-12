@@ -228,10 +228,14 @@ void GpMapping::Run() {
     }
 
     while (CollectMeasures(gp_lio_->WindowEndNs())) {
+        Timer t_part;
         gp_lio_->ProcessMeasurement(measures_);
+        t_part.ElapsedMiniSeconds(true);
         PublishROSMsg();
         PostUpdate();
+        TimeProfiler::Instance().Add("gp/5_output", t_part.ElapsedMiniSeconds(true));
         gp_lio_->Shift();
+        TimeProfiler::Instance().Add("gp/6_predict", t_part.ElapsedMiniSeconds(true));
     }
 }
 
@@ -369,6 +373,8 @@ void GpMapping::Savetrajectory() {
     LOG(INFO) << "timing [ms]:\n" << TimeProfiler::Instance().Report();
     if (!TimeProfiler::Instance().Save((fs::path(output_dir) / "timing.txt").string()))
         LOG(WARNING) << "could not write " << output_dir << "/timing.txt";
+    if (!TimeProfiler::Instance().SaveSamples((fs::path(output_dir) / "timing_samples.csv").string()))
+        LOG(WARNING) << "could not write " << output_dir << "/timing_samples.csv";
 }
 
 void GpMapping::Finish() {

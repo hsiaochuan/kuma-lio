@@ -46,6 +46,7 @@ class TimeProfiler {
     void Add(const std::string& name, double ms);  // thread-safe
     std::string Report() const;                    // one line per module
     bool Save(const std::string& fname) const;
+    bool SaveSamples(const std::string& fname) const;  // every sample, "module,ms" per line, in the order added
 
    private:
     TimeProfiler() = default;

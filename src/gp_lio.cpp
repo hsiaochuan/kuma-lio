@@ -280,8 +280,11 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
         d.coeff = MakeCoeff(d.time_ns);
         d.body_cov = PointCovariance(d.point_body, param->range_err, param->angle_err);
     }
+    TimeProfiler::Instance().Add("gp/1_preprocess", timer.ElapsedMiniSeconds());
 
+    Timer t_step;
     IterativeUpdate();
+    t_step.ElapsedMiniSeconds(true);
     // the registered points, with the updated window
     const int num_pt = static_cast<int>(pt_meas.size());
 #pragma omp parallel for num_threads(param->num_threads) if (num_pt > kMinParallelPoints)
@@ -292,6 +295,7 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
         pt.point_world = it.R * pt.point_body + it.p;
         pt.world_cov = it.R * pt.body_cov * it.R.transpose();
     }
+    TimeProfiler::Instance().Add("gp/3_register", t_step.ElapsedMiniSeconds(true));
     const double t_update = timer.ElapsedMiniSeconds(true);
     if (gp_ba_) {
         for (const GpPointData& pt : pt_meas) {
@@ -302,7 +306,6 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
     } else
         InsertMapPoints();
     const double t_map = timer.ElapsedMiniSeconds(true);
-    TimeProfiler::Instance().Add("gp/update", t_update + t_map);
     VLOG(1) << "time [ms]: update " << t_update << " map " << t_map << " points " << pt_meas.size();
     if (num_window_ % 1000 == 0) {
         LOG(INFO) << "Node at " << NS_TO_S(t_cur_ns) << " s: v " << x.segment<3>(NX + kV).transpose() << " bg "
@@ -336,6 +339,7 @@ void GP_LIO::UpdateBAFrame() {
     ba_points_.clear();
     last_frame_ns_ = t_cur_ns;
     const BaPose& updated = gp_ba_->Newest();
+    Timer t_fb;
     if (param->ba_optimize && (updated.p != odom.p || updated.R != odom.R)) {
         CorrectFromBA(updated);
         for (auto& pt : pt_meas) {
@@ -345,6 +349,7 @@ void GP_LIO::UpdateBAFrame() {
             pt.world_cov = it.R * pt.body_cov * it.R.transpose();
         }
     }
+    TimeProfiler::Instance().Add("ba/6_feedback", t_fb.ElapsedMiniSeconds());
     TimeProfiler::Instance().Add("gp/lba_frame", timer.ElapsedMiniSeconds());
 }
 
@@ -529,8 +534,12 @@ void GP_LIO::IterativeUpdate() {
     Vec42 b;
     const Mat42 I = Mat42::Identity();
     Eigen::PartialPivLU<Mat42> lu;
+    double t_match = 0.0, t_solve = 0.0;  // summed over the iterations of this window: matching, normal equations + solve
+    Timer t_part;
     for (iter = 1; iter <= kMaxIter; ++iter) {
+        t_part.ElapsedMiniSeconds(true);
         num_eff = Match();
+        t_match += t_part.ElapsedMiniSeconds(true);
         num_used = BuildSystem(P_prior, N, b);
         // the step of eq. (54) without inverting the prior, (P^-1 + N)^-1 = (I + P N)^-1 P:
         //   delta = -(I + P N)^-1 (e + P b),  e = x - x_prior
@@ -541,12 +550,18 @@ void GP_LIO::IterativeUpdate() {
         for (int m = 0; m < 2; ++m) {
             n2 += delta.segment<3>(m * NX + kPhi).squaredNorm() + delta.segment<3>(m * NX + kP).squaredNorm();
         }
+        t_solve += t_part.ElapsedMiniSeconds(true);
         if (std::sqrt(n2) < kIterEps) break;
     }
+    t_part.ElapsedMiniSeconds(true);
     P = lu.solve(P_prior);  // eq. (55), at the last linearisation point
     P = 0.5 * (P + P.transpose()).eval();
+    t_solve += t_part.ElapsedMiniSeconds(true);
     const double t_iekf = timer.ElapsedMiniSeconds();
     TimeProfiler::Instance().Add("gp/iekf", t_iekf);
+    TimeProfiler::Instance().Add("gp/2a_match", t_match);
+    TimeProfiler::Instance().Add("gp/2b_iekf_solve", t_solve);
+    TimeProfiler::Instance().Add("gp/2c_iekf_iterations", std::min(iter, kMaxIter));  // a count, not ms
     int acc_gated = 0;
     for (const GpImuData& imu : imu_meas) acc_gated += !imu.if_acc_valid;
     VLOG(1) << "Points: " << pt_meas.size() << " matched " << num_eff << " used " << num_used << " Imu: "

@@ -76,4 +76,18 @@ bool TimeProfiler::Save(const std::string& fname) const {
     return static_cast<bool>(f);
 }
 
+bool TimeProfiler::SaveSamples(const std::string& fname) const {
+    std::lock_guard<std::mutex> lock(mtx_);
+    std::ofstream f(fname);
+    f << "module,ms\n";
+    char buf[32];
+    for (const auto& kv : samples_) {
+        for (const double v : kv.second) {
+            std::snprintf(buf, sizeof(buf), "%.4f", v);
+            f << kv.first << ',' << buf << '\n';
+        }
+    }
+    return static_cast<bool>(f);
+}
+
 }  // namespace kuma_lio
