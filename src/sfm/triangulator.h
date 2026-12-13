@@ -22,7 +22,6 @@
 
 #pragma once
 
-#include <unordered_set>
 #include <vector>
 
 #include "sfm/reconstruction.h"
@@ -38,46 +37,23 @@ struct TriangulatorOptions {
     int complete_max_transitivity = 5;       // matches of matches of ... a track that completion follows
     double re_max_angle_error = 5.0;         // [deg] continue_max_angle_error of Retriangulate
     double re_min_ratio = 0.2;               // image pairs with a smaller ratio of triangulated matches are retried
-    int re_max_trials = 1;                   // times a pair is retried, over the life of the Triangulator
+    int re_max_trials = 1;                   // times a pair is retried, see Retriangulate
     double min_angle = 1.5;                  // [deg] largest angle between the rays of a new point
     bool ignore_two_view_tracks = true;      // keypoints that match nothing but each other
 };
 
-/**
- * @brief Creates, continues, completes and merges the tracks of a Reconstruction at its current poses, as COLMAP's
- * IncrementalTriangulator does.  Every function returns the number of observations it added or merged.
- */
-class Triangulator {
-   public:
-    explicit Triangulator(Reconstruction* reconstruction)
-        : rec_(*reconstruction), num_retrials_(rec_.graph().pairs().size(), 0) {}
+// The functions below create, continue, complete and merge the tracks of a Reconstruction at its current poses, as
+// COLMAP's IncrementalTriangulator does.  Each returns the number of observations it added or merged.
 
-    // Continue the points seen by the matches of the keypoints of an image, create points from the others.
-    size_t TriangulateImage(const TriangulatorOptions& options, uint32_t image);
-    // Try again the image pairs with few triangulated matches (after the poses moved).
-    size_t Retriangulate(const TriangulatorOptions& options);
-    // Add to every track the matches of its observations that reproject well, transitively.
-    size_t CompleteAllTracks(const TriangulatorOptions& options);
-    // Merge the points whose observations match, when all the observations agree with the merged point.
-    size_t MergeAllTracks(const TriangulatorOptions& options);
-
-   private:
-    size_t Create(const TriangulatorOptions& options, std::vector<Observation> observations);
-    size_t Continue(double max_angle_error, const Observation& ref, const std::vector<Observation>& matches);
-    size_t Complete(const TriangulatorOptions& options, Point3DId id);
-    size_t Merge(const TriangulatorOptions& options, Point3DId id);
-    // LO-RANSAC over the pairs of observations, with an angular residual.  False without a point that two
-    // observations agree on.
-    bool EstimatePoint(const TriangulatorOptions& options, const std::vector<Observation>& observations, Vec3* xyz,
-                       std::vector<char>* inliers) const;
-    // Linear triangulation; false if it lies behind a camera or no two rays are min_angle [rad] apart.
-    bool Triangulate(const std::vector<Observation>& observations, double min_angle, Vec3* xyz) const;
-    double AngularError(const Observation& obs, const Vec3& xyz) const;  // [rad]
-
-    Reconstruction& rec_;
-    std::vector<int> num_retrials_;                 // per image pair
-    std::unordered_set<uint64_t> merge_trials_;  // pairs of points already tried by MergeAllTracks
-};
+// Continue the points seen by the matches of the keypoints of an image, create points from the others.
+size_t TriangulateImage(const TriangulatorOptions& options, uint32_t image, Reconstruction* recon);
+// Try again the image pairs with few triangulated matches (after the poses moved).  num_retrials counts the trials of
+// every pair: start with an empty one and pass it to every call.
+size_t Retriangulate(const TriangulatorOptions& options, std::vector<int>* num_retrials, Reconstruction* recon);
+// Add to every track the matches of its observations that reproject well, transitively.
+size_t CompleteAllTracks(const TriangulatorOptions& options, Reconstruction* recon);
+// Merge the points whose observations match, when all the observations agree with the merged point.
+size_t MergeAllTracks(const TriangulatorOptions& options, Reconstruction* recon);
 
 }  // namespace sfm
 }  // namespace kuma_lio

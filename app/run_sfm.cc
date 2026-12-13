@@ -126,7 +126,7 @@ void CheckCamera(const CamModel& camera, const CamModel& initial) {
                         "(--refine_principal_point 0 --refine_extra_params 0)";
 }
 
-bool SavePoses(const fs::path& fname, const sfm::Reconstruction& rec, const Eigen::Isometry3d& T_body_cam) {
+bool SaveTum(const fs::path& fname, const sfm::Reconstruction& rec, const Eigen::Isometry3d& T_body_cam) {
     std::ofstream ofs(fname);
     ofs << std::fixed << std::setprecision(9);
     for (const sfm::Image& image : rec.images()) {
@@ -235,7 +235,7 @@ int main(int argc, char** argv) {
     CHECK_EQ(calib.cameras.size(), 1u) << calib_fname << " must have the one camera of the images";
     const CamModel::Ptr initial_camera = calib.cameras.begin()->second;
 
-    sfm::Reconstruction rec = LoadReconstruction(sfm::Database(database_fname), LoadPoses(pose_fname),
+    sfm::Reconstruction recon = LoadReconstruction(sfm::Database(database_fname), LoadPoses(pose_fname),
                                                  calib.T_imu_cam, initial_camera, min_num_matches);
     sfm::LidarMap map;
     map.Load(map_fname, map_voxel_size, normal_voxel);
@@ -244,7 +244,7 @@ int main(int argc, char** argv) {
     // The input poses can be off by many pixels, and the matches that a tight threshold would reject with them are what
     // ties far apart images together.  So the first round triangulates and filters with a loose threshold, and every
     // next one, after the poses moved, completes and merges the tracks with a tighter one.
-    sfm::Triangulator triangulator(&rec);
+    std::vector<int> num_retrials;  // per image pair, over all the rounds
     double threshold = initial_max_reproj_error;
     for (int round = 0; round < num_iterations; ++round) {
         LOG(INFO) << "---- round " << round + 1 << " / " << num_iterations << ", max reprojection error " << threshold
@@ -253,39 +253,39 @@ int main(int argc, char** argv) {
         tri.merge_max_reproj_error = threshold;
         tri.complete_max_reproj_error = threshold;
         if (round == 0) {
-            for (uint32_t i = 0; i < rec.images().size(); ++i) triangulator.TriangulateImage(tri, i);
+            for (uint32_t i = 0; i < recon.images().size(); ++i) sfm::TriangulateImage(tri, i, &recon);
         } else {
-            const size_t num_retriangulated = triangulator.Retriangulate(tri);
-            const size_t num_completed = triangulator.CompleteAllTracks(tri);
-            const size_t num_merged = triangulator.MergeAllTracks(tri);
+            const size_t num_retriangulated = sfm::Retriangulate(tri, &num_retrials, &recon);
+            const size_t num_completed = sfm::CompleteAllTracks(tri, &recon);
+            const size_t num_merged = sfm::MergeAllTracks(tri, &recon);
             LOG(INFO) << "observations: " << num_retriangulated << " retriangulated, " << num_completed
                       << " completed, " << num_merged << " merged";
         }
-        LogStats("triangulated", &rec);
-        CHECK_GT(rec.NumPoints3D(), 0u) << "nothing could be triangulated: check the poses, T_body_cam and the "
+        LogStats("triangulated", &recon);
+        CHECK_GT(recon.NumPoints3D(), 0u) << "nothing could be triangulated: check the poses, T_body_cam and the "
                                            "intrinsics";
-        sfm::LidarBundleAdjust(ba, map, &rec);
-        CheckCamera(rec.camera(), *initial_camera);
-        const size_t num_filtered = rec.FilterPoints3D(threshold, min_tri_angle);
-        LogStats("filtered " + std::to_string(num_filtered) + " observations", &rec);
+        sfm::LidarBundleAdjust(ba, map, &recon);
+        CheckCamera(recon.camera(), *initial_camera);
+        const size_t num_filtered = recon.FilterPoints3D(threshold, min_tri_angle);
+        LogStats("filtered " + std::to_string(num_filtered) + " observations", &recon);
         threshold = std::max(max_reproj_error, 0.5 * threshold);
     }
 
     size_t num_refined = 0;
-    for (const sfm::Image& image : rec.images()) {
+    for (const sfm::Image& image : recon.images()) {
         if (image.num_points3D > 0) {
             ++num_refined;
         } else {
             LOG(WARNING) << "no 3D point in " << image.name << ", it gets no pose";
         }
     }
-    const fs::path traj = out / "traj_sfm.txt", camera = out / "camera.yaml", sparse = out / "sparse";
-    if (!SavePoses(traj, rec, calib.T_imu_cam)) LOG(FATAL) << "cannot write " << traj;
-    LOG(INFO) << "wrote " << traj << ": the body poses of " << num_refined << " images";
-    if (!SaveCalib(camera, rec.camera(), calib.T_imu_cam)) LOG(FATAL) << "cannot write " << camera;
+    const fs::path traj_fname = out / "traj_sfm.txt", camera = out / "camera.yaml", sparse = out / "sparse";
+    if (!SaveTum(traj_fname, recon, calib.T_imu_cam)) LOG(FATAL) << "cannot write " << traj_fname;
+    LOG(INFO) << "wrote " << traj_fname << ": the body poses of " << num_refined << " images";
+    if (!SaveCalib(camera, recon.camera(), calib.T_imu_cam)) LOG(FATAL) << "cannot write " << camera;
     LOG(INFO) << "wrote " << camera << ": the refined intrinsics";
-    rec.ExtractColors(images_dir);
-    if (!rec.WriteColmapText(sparse.string())) LOG(FATAL) << "cannot write " << sparse;
+    recon.ExtractColors(images_dir);
+    if (!recon.WriteColmapText(sparse.string())) LOG(FATAL) << "cannot write " << sparse;
     LOG(INFO) << "wrote " << sparse << ": cameras.txt, images.txt, points3D.txt";
     LOG(INFO) << "run_sfm took " << std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()
               << " s";
