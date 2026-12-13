@@ -75,7 +75,7 @@ def colorize(result_dir: Path, calib: Optional[Path], sfm_config: Path, colorize
     sfm_dir = result_dir / "sfm"
 
     if "run_sfm" in steps:
-        database = first_existing(result_dir, ["colmap/database.db", "balvm/database.db"])
+        database = first_existing(result_dir, ["colmap/database.db"])
         run([str(BUILD_DIR / "run_sfm"),
              "--pose_fname", str(poses),
              "--map_fname", str(map_fname),
