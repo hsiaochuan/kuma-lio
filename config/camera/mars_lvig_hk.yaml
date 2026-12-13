@@ -1,3 +1,4 @@
+# camera calibration: --calib_fname of run_sfm and run_colorize, --camera_fname of run_mapping_offline
 # ---- HKisland / HKairport ----
 extrin_Rcl: [0.00438814, -0.999807, -0.0191582,
              -0.00978695, 0.0191145, -0.999769,

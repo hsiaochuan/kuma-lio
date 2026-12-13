@@ -78,7 +78,7 @@ DEFINE_string(bag_file, "", "path to the ros bag");
 DEFINE_string(output_dir, "", "save the result to the dir");
 DEFINE_double(start, 0.0, "start time in seconds from beginning of bag");
 DEFINE_double(duration, -1.0, "duration in seconds, -1 means till end");
-DEFINE_string(camera_fname, "", "camera yaml like config/i2nav_robot_camera.yaml: extrin_R, extrin_t (T_imu_cam) and camera (cameras.txt lines); empty = no camera");
+DEFINE_string(camera_fname, "", "camera yaml like config/camera/mars_lvig_hk.yaml: the extrinsic (T_imu_cam) and camera (cameras.txt lines); empty = no camera");
 DEFINE_string(gnss_obs_fname, "", "");
 DEFINE_string(pgo_config, "", "config/pgo.yaml: runs the loop closure coupled to the front end (Voxel-SLAM); empty = no loop closure");
 DEFINE_string(nav_fname, "", "");

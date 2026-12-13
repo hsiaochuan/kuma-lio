@@ -276,6 +276,27 @@ class Colorizer {
         return 0.05 + 0.95 * std::clamp(std::min(bu, bv) / std::max(1e-6, options_.border_margin), 0.0, 1.0);
     }
 
+    // Calls f(projection) for every point in range that projects into the image of the view.
+    template <typename F>
+    void ForEachProjection(const ColorView& view, const std::vector<Block>& blocks, const std::vector<uint32_t>& ids,
+                           const F& f) const {
+        for (const Block& block : blocks) {
+            const Vec3 center = view.cam_from_world * block.center;
+            const double distance = center.norm();
+            if (distance - block.radius > options_.max_range || distance + block.radius < options_.min_range ||
+                center.z() + block.radius <= 1e-6)
+                continue;
+            for (size_t s = block.begin; s < block.end; ++s) {
+                const Vec3 X = view.cam_from_world * points_[ids[s]].cast<double>();
+                const double range = X.norm();
+                Vec2 uv;
+                if (range < options_.min_range || range > options_.max_range || !Project(X, &uv)) continue;
+                f(Projection{ids[s], static_cast<float>(uv.x()), static_cast<float>(uv.y()),
+                             static_cast<float>(X.z()), static_cast<float>(range)});
+            }
+        }
+    }
+
     // Adds a sample to every point the view sees; false if its image cannot be used.
     bool SampleView(size_t view_index, const std::vector<Block>& blocks, const std::vector<uint32_t>& ids) {
         const ColorView& view = views_[view_index];
@@ -290,55 +311,41 @@ class Colorizer {
             return false;
         }
 
-        // the depth image, and the points in it
+        // The points are projected twice, for the depth image and then for the colors: a view may see most of the map,
+        // and the projections kept by all the threads would take more memory than the map.
         const int radius = options_.splat_radius;
         std::vector<float> depth_image(static_cast<size_t>(width_) * height_, std::numeric_limits<float>::max());
-        std::vector<Projection> projections;
-        for (const Block& block : blocks) {
-            const Vec3 center = view.cam_from_world * block.center;
-            const double distance = center.norm();
-            if (distance - block.radius > options_.max_range || distance + block.radius < options_.min_range ||
-                center.z() + block.radius <= 1e-6)
-                continue;
-            for (size_t s = block.begin; s < block.end; ++s) {
-                const Vec3 X = view.cam_from_world * points_[ids[s]].cast<double>();
-                const double range = X.norm();
-                Vec2 uv;
-                if (range < options_.min_range || range > options_.max_range || !Project(X, &uv)) continue;
-                const int x = static_cast<int>(uv.x()), y = static_cast<int>(uv.y());
-                const float depth = static_cast<float>(X.z());
-                for (int yy = std::max(0, y - radius); yy <= std::min(height_ - 1, y + radius); ++yy)
-                    for (int xx = std::max(0, x - radius); xx <= std::min(width_ - 1, x + radius); ++xx) {
-                        float& nearest = depth_image[static_cast<size_t>(yy) * width_ + xx];
-                        nearest = std::min(nearest, depth);
-                    }
-                projections.push_back({ids[s], static_cast<float>(uv.x()), static_cast<float>(uv.y()), depth,
-                                       static_cast<float>(range)});
-            }
-        }
+        ForEachProjection(view, blocks, ids, [&](const Projection& p) {
+            const int x = static_cast<int>(p.u), y = static_cast<int>(p.v);
+            for (int yy = std::max(0, y - radius); yy <= std::min(height_ - 1, y + radius); ++yy)
+                for (int xx = std::max(0, x - radius); xx <= std::min(width_ - 1, x + radius); ++xx) {
+                    float& nearest = depth_image[static_cast<size_t>(yy) * width_ + xx];
+                    nearest = std::min(nearest, p.depth);
+                }
+        });
 
         const Vec3 camera_center = view.cam_from_world.inverse().translation();
         const double min_cos_incidence = std::cos(options_.max_incidence_angle * M_PI / 180.0);
-        for (const Projection& p : projections) {
+        ForEachProjection(view, blocks, ids, [&](const Projection& p) {
             const size_t pixel = static_cast<size_t>(p.v) * width_ + static_cast<size_t>(p.u);
-            if (p.depth > depth_image[pixel] + options_.depth_tolerance) continue;  // occluded
+            if (p.depth > depth_image[pixel] + options_.depth_tolerance) return;  // occluded
             double cos_incidence = 1.0;
             const Vec3f& normal = normals_[p.point];
             if (normal.squaredNorm() > 0.5f) {
                 const Vec3 direction = (camera_center - points_[p.point].cast<double>()).normalized();
                 cos_incidence = std::abs(normal.cast<double>().dot(direction));
-                if (cos_incidence < min_cos_incidence) continue;
+                if (cos_incidence < min_cos_incidence) return;
             }
-            if (!mask_.data.empty() && IsMasked(p.u, p.v)) continue;
+            if (!mask_.data.empty() && IsMasked(p.u, p.v)) return;
             Vec3f rgb;
-            if (!InterpolateBilinear(image, p.u - 0.5, p.v - 0.5, &rgb)) continue;
+            if (!InterpolateBilinear(image, p.u - 0.5, p.v - 0.5, &rgb)) return;
             Sample sample;
             sample.score = static_cast<float>(cos_incidence / (double(p.range) * p.range) * BorderWeight(p.u, p.v));
             sample.view = static_cast<uint16_t>(view_index);
             for (int c = 0; c < 3; ++c)
                 sample.rgb[c] = static_cast<uint8_t>(std::lround(std::clamp(rgb[c], 0.f, 255.f)));
             samples_.Insert(p.point, sample);
-        }
+        });
         return true;
     }
 

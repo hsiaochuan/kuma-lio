@@ -1,3 +1,4 @@
+# camera calibration: --calib_fname of run_sfm and run_colorize, --camera_fname of run_mapping_offline
 # ---- AMtown / AMvalley ----
 extrin_Rcl: [-0.0022464, -0.9997299, -0.0231319,
              -0.0084211, 0.0231501, -0.9996966,

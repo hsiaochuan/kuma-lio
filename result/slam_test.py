@@ -554,8 +554,8 @@ def DatasetsList(name_list: List[str]) -> List[DatasetConfig]:
         run_mode=RunMode.OFFLINE,
         ground_truth_dir="/media/hsiaochuan/hsiaochuan-data/MARS-LVIG/ground-truth",
         # HKisland / HKairport and AMtown / AMvalley have different camera calibrations
-        camera_config={"HKisland|HKairport": "../config/mars_lvig_hk_cameras.yaml",
-                       "AMtown|AMvalley": "../config/mars_lvig_am_cameras.yaml"},
+        camera_config={"HKisland|HKairport": "../config/camera/mars_lvig_hk.yaml",
+                       "AMtown|AMvalley": "../config/camera/mars_lvig_am.yaml"},
     )
     m3dgr = DatasetConfig(
         name="m3dgr",
@@ -594,7 +594,6 @@ def DatasetsList(name_list: List[str]) -> List[DatasetConfig]:
         run_mode=RunMode.OFFLINE,
         ground_truth_dir="/media/hsiaochuan/hsiaochuan-data/inav-robot/groundtruth",
         pgo_config="../config/pgo.yaml",
-        camera_config={".": "../config/i2nav_robot_camera.yaml"},
     )
 
     fusionportablev2 = DatasetConfig(
@@ -612,7 +611,6 @@ def DatasetsList(name_list: List[str]) -> List[DatasetConfig]:
         ],
         run_mode=RunMode.OFFLINE,
         ground_truth_dir="/media/hsiaochuan/hsiaochuan-data/fusionportablev2/groundtruth",
-        camera_config={".": "../config/fusionportablev2_camera.yaml"},
     )
     all_datasets = [mcd_viral, mcd_viral_ouster, hilti_2022, fast_livo2, ntu_viral, mars_lvig, m3dgr, i2nav_robot,
                     fusionportablev2]

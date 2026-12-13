@@ -1,0 +1,6 @@
+# run_sfm options that result/colorize.py passes on, see run_sfm --help for all of them
+map_voxel_size: 0.02               # [m] downsampling of the map
+max_correspondence_distance: 1.0   # [m] points farther than this from the map get no point-to-plane residual
+refine_focal_length: 0
+refine_principal_point: 1
+refine_extra_params: 1             # the distortion

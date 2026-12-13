@@ -186,7 +186,7 @@ int main(int argc, char** argv) {
         ("map_fname", po::value(&map_fname), "merged point cloud in the world frame (run_merge's or run_mls's)")
         ("images_dir", po::value(&images_dir), "folder of the images")
         ("database_fname", po::value(&database_fname), "COLMAP database.db with the features and the verified matches of the images")
-        ("calib_fname", po::value(&calib_fname), "camera yaml like config/i2nav_robot_camera.yaml: the intrinsics and T_body_cam")
+        ("calib_fname", po::value(&calib_fname), "camera yaml like config/camera/mars_lvig_hk.yaml: the intrinsics and T_body_cam")
         ("out,o", po::value(&out_dir), "output folder; default <images_dir>/../sfm")
         ("map_voxel_size", po::value(&map_voxel_size)->default_value(map_voxel_size), "[m] downsampling of the map (0: off)")
         ("normal_voxel", po::value(&normal_voxel)->default_value(normal_voxel), "[m] normals of a map without them are fitted over 3x3x3 voxels of this size")
