@@ -202,3 +202,37 @@ target_link_libraries(run_mls ${PROJECT_NAME})
 
 add_executable(run_merge app/run_merge.cpp)
 target_link_libraries(run_merge ${PROJECT_NAME})
+
+# structure from motion on the LiDAR map and map colorization, after COLMAP but without linking it (src/sfm)
+find_path(SQLite3_INCLUDE_DIR sqlite3.h)
+find_library(SQLite3_LIBRARY sqlite3)
+if (NOT SQLite3_INCLUDE_DIR OR NOT SQLite3_LIBRARY)
+    message(FATAL_ERROR "SQLite3 not found (libsqlite3-dev): run_sfm reads the COLMAP database with it")
+endif ()
+add_library(kuma_sfm STATIC
+        src/sfm/database.cc
+        src/sfm/image_io.cc
+        src/sfm/reconstruction.cc
+        src/sfm/triangulator.cc
+        src/sfm/lidar_map.cc
+        src/sfm/lidar_ba.cc
+        src/sfm/lidar_colorizer.cc
+        src/rgb_image.cpp
+        )
+target_include_directories(kuma_sfm PRIVATE third_party/stb ${SQLite3_INCLUDE_DIR})
+# common_lib.h (RgbImage) includes the RTKLIB headers
+target_link_libraries(kuma_sfm
+        rtklib
+        ${PCL_LIBRARIES}
+        ${CERES_LIBRARIES}
+        ${OpenMP_CXX_LIBRARIES}
+        ${SQLite3_LIBRARY}
+        glog
+        yaml-cpp
+        )
+
+add_executable(run_sfm app/run_sfm.cc)
+target_link_libraries(run_sfm kuma_sfm Boost::program_options)
+
+add_executable(run_colorize app/run_colorize.cc)
+target_link_libraries(run_colorize kuma_sfm Boost::program_options)

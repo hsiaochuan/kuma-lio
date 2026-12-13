@@ -273,8 +273,6 @@ class SLAMTestRunner:
                 "--pose_fname", poses,
                 "--config", task.ba_config,
                 "--out", ba_dir,
-                "--images_dir", os.path.join(output_dir, "images"),
-                "--calib_fname", task.camera_config,
             ]):
                 return
 
