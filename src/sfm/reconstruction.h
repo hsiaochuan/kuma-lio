@@ -81,7 +81,6 @@ struct Image {
 struct Point3D {
     Vec3 xyz = Vec3::Zero();
     Track track;
-    double error = 0.0;  // [px] mean reprojection error, see Reconstruction::UpdateErrors
     Eigen::Matrix<uint8_t, 3, 1> color = Eigen::Matrix<uint8_t, 3, 1>::Zero();
 };
 
@@ -174,8 +173,8 @@ class Reconstruction {
     // Observations above max_reproj_error [px], then points without a pair of rays min_tri_angle [deg] apart.
     size_t FilterPoints3D(double max_reproj_error, double min_tri_angle);
 
-    void UpdateErrors();                  // Point3D::error
-    double MeanReprojectionError() const;  // of Point3D::error, over the points
+    double MeanReprojectionError(const Point3D& point) const;  // [px] over its observations
+    double MeanReprojectionError() const;                      // [px] of the above, over the points
     double MeanTrackLength() const;
 
     // Color every point with the mean of its observations; the images are <images_dir>/<Image::name>.

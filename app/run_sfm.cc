@@ -160,10 +160,11 @@ bool SaveCalib(const fs::path& fname, const CamModel& camera, const Eigen::Isome
     return ofs.good();
 }
 
-void LogStats(const std::string& what, sfm::Reconstruction* rec) {
-    rec->UpdateErrors();
-    LOG(INFO) << what << ": " << rec->NumPoints3D() << " points, mean track length " << rec->MeanTrackLength()
-              << ", mean reprojection error " << rec->MeanReprojectionError() << " px";
+std::string Summary(const sfm::Reconstruction& recon) {
+    std::ostringstream oss;
+    oss << recon.NumPoints3D() << " points, mean track length " << recon.MeanTrackLength()
+        << ", mean reprojection error " << recon.MeanReprojectionError() << " px";
+    return oss.str();
 }
 
 }  // namespace
@@ -261,13 +262,13 @@ int main(int argc, char** argv) {
             LOG(INFO) << "observations: " << num_retriangulated << " retriangulated, " << num_completed
                       << " completed, " << num_merged << " merged";
         }
-        LogStats("triangulated", &recon);
+        LOG(INFO) << "triangulated: " << Summary(recon);
         CHECK_GT(recon.NumPoints3D(), 0u) << "nothing could be triangulated: check the poses, T_body_cam and the "
                                            "intrinsics";
         sfm::LidarBundleAdjust(ba, map, &recon);
         CheckCamera(recon.camera(), *initial_camera);
         const size_t num_filtered = recon.FilterPoints3D(threshold, min_tri_angle);
-        LogStats("filtered " + std::to_string(num_filtered) + " observations", &recon);
+        LOG(INFO) << "filtered " << num_filtered << " observations: " << Summary(recon);
         threshold = std::max(max_reproj_error, 0.5 * threshold);
     }
 

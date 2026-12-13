@@ -290,18 +290,15 @@ size_t Reconstruction::FilterPoints3D(double max_reproj_error, double min_tri_an
     return num_filtered;
 }
 
-void Reconstruction::UpdateErrors() {
-    for (auto& it : points3D_) {
-        Point3D& point = it.second;
-        point.error = 0.0;
-        for (const Observation& obs : point.track) point.error += std::sqrt(SquaredReprojectionError(obs, point.xyz));
-        point.error /= static_cast<double>(point.track.size());
-    }
+double Reconstruction::MeanReprojectionError(const Point3D& point) const {
+    double sum = 0.0;
+    for (const Observation& obs : point.track) sum += std::sqrt(SquaredReprojectionError(obs, point.xyz));
+    return sum / static_cast<double>(point.track.size());
 }
 
 double Reconstruction::MeanReprojectionError() const {
     double sum = 0.0;
-    for (const auto& it : points3D_) sum += it.second.error;
+    for (const auto& it : points3D_) sum += MeanReprojectionError(it.second);
     return points3D_.empty() ? 0.0 : sum / static_cast<double>(points3D_.size());
 }
 
@@ -382,7 +379,7 @@ bool Reconstruction::WriteColmapText(const std::string& dir) const {
     for (const Point3DId id : ids) {
         const Point3D& p = points3D_.at(id);
         points << id + 1 << ' ' << p.xyz.x() << ' ' << p.xyz.y() << ' ' << p.xyz.z() << ' ' << int(p.color[0]) << ' '
-               << int(p.color[1]) << ' ' << int(p.color[2]) << ' ' << p.error;
+               << int(p.color[1]) << ' ' << int(p.color[2]) << ' ' << MeanReprojectionError(p);
         for (const Observation& obs : p.track) points << ' ' << images_[obs.image].id << ' ' << obs.point2D;
         points << '\n';
     }
