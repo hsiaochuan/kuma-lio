@@ -26,7 +26,6 @@
 #include <omp.h>
 
 #include <algorithm>
-#include <cmath>
 #include <sstream>
 
 #include "cameras/cameras.h"
@@ -55,19 +54,6 @@ std::vector<PlaneMatch> MatchPlanes(const Reconstruction& rec, const LidarMap& m
     return matches;
 }
 
-void LogPlaneDistances(const std::string& when, const Reconstruction& rec, const std::vector<PlaneMatch>& matches) {
-    if (matches.empty()) return;
-    std::vector<double> dists;
-    double sum = 0.0;
-    for (const PlaneMatch& m : matches) {
-        dists.push_back(std::abs(m.normal.dot(rec.GetPoint3D(m.id).xyz - m.point)));
-        sum += dists.back();
-    }
-    std::nth_element(dists.begin(), dists.begin() + dists.size() / 2, dists.end());
-    LOG(INFO) << "point-to-plane distance " << when << ": mean " << sum / dists.size() << " m, median "
-              << dists[dists.size() / 2] << " m over " << dists.size() << " points";
-}
-
 }  // namespace
 
 CameraParamGroups GetParamGroups(const CamModel& camera) {
@@ -87,27 +73,26 @@ CameraParamGroups GetParamGroups(const CamModel& camera) {
 }
 
 void LidarBundleAdjust(const LidarBaOptions& options, const LidarMap& map, Reconstruction* reconstruction) {
-    Reconstruction& rec = *reconstruction;
-    rec.FilterNegativeDepth();
+    Reconstruction& recon = *reconstruction;
+    recon.FilterNegativeDepth();
 
-    const std::vector<PlaneMatch> planes = MatchPlanes(rec, map, options.max_correspondence_distance);
-    LOG(INFO) << planes.size() << " / " << rec.NumPoints3D() << " points have a plane of the map";
-    LogPlaneDistances("before", rec, planes);
+    const std::vector<PlaneMatch> planes = MatchPlanes(recon, map, options.max_correspondence_distance);
+    LOG(INFO) << planes.size() << " / " << recon.NumPoints3D() << " points have a plane of the map";
 
     // The parameters are copies, written back after the optimization.
-    struct Pose {
+    struct PoseParam {
         Eigen::Quaterniond q;
         Vec3 t;
     };
-    std::vector<Pose> poses(rec.images().size());
-    const std::vector<Point3DId> point_ids = rec.Point3DIds();
+    std::vector<PoseParam> poses(recon.images().size());
+    const std::vector<Point3DId> point_ids = recon.Point3DIds();
     std::unordered_map<Point3DId, size_t> point_index;
     std::vector<Vec3> points(point_ids.size());
     for (size_t i = 0; i < point_ids.size(); ++i) {
         point_index.emplace(point_ids[i], i);
-        points[i] = rec.GetPoint3D(point_ids[i]).xyz;
+        points[i] = recon.GetPoint3D(point_ids[i]).xyz;
     }
-    std::vector<double> camera = rec.camera().params();
+    std::vector<double> camera = recon.camera().params();
 
     ceres::CauchyLoss reproj_loss(options.reproj_loss_scale);
     ceres::HuberLoss plane_loss(options.plane_loss_scale);
@@ -117,15 +102,15 @@ void LidarBundleAdjust(const LidarBaOptions& options, const LidarMap& map, Recon
 
     std::vector<size_t> used;  // images with an observation
     for (size_t i = 0; i < poses.size(); ++i) {
-        const Image& image = rec.images()[i];
+        const Image& image = recon.images()[i];
         poses[i] = {image.rotation(), image.translation()};
         if (image.num_points3D == 0) continue;
         used.push_back(i);
         for (const Point2D& p : image.points2D) {
             if (!p.HasPoint3D()) continue;
-            ceres::CostFunction* cost = CreateReprojectionError(rec.camera().model_id(), p.xy);
+            ceres::CostFunction* cost = CreateReprojectionError(recon.camera().model_id(), p.xy);
             CHECK(cost != nullptr) << "camera model not supported by the bundle adjustment: "
-                                   << rec.camera().model_name();
+                                   << recon.camera().model_name();
             problem.AddResidualBlock(cost, &reproj_loss, poses[i].q.coeffs().data(), poses[i].t.data(),
                                      points[point_index.at(p.point3D_id)].data(), camera.data());
         }
@@ -139,7 +124,7 @@ void LidarBundleAdjust(const LidarBaOptions& options, const LidarMap& map, Recon
         problem.AddResidualBlock(PointToPlaneError::Create(m.point, m.normal, options.plane_sigma), &plane_loss,
                                  points[point_index.at(m.id)].data());
 
-    const CameraParamGroups groups = GetParamGroups(rec.camera());
+    const CameraParamGroups groups = GetParamGroups(recon.camera());
     std::vector<int> constant;
     if (!options.refine_focal_length) constant.insert(constant.end(), groups.focal.begin(), groups.focal.end());
     if (!options.refine_principal_point)
@@ -154,11 +139,11 @@ void LidarBundleAdjust(const LidarBaOptions& options, const LidarMap& map, Recon
     if (planes.size() < static_cast<size_t>(options.min_num_planes)) {
         // The first camera, and the largest component of the second one's translation relative to it.
         LOG(WARNING) << "only " << planes.size() << " points have a plane of the map: two cameras fix the gauge";
-        Pose& first = poses[used[0]];
+        PoseParam& first = poses[used[0]];
         problem.SetParameterBlockConstant(first.q.coeffs().data());
         problem.SetParameterBlockConstant(first.t.data());
         for (size_t k = 1; k < used.size(); ++k) {
-            Pose& second = poses[used[k]];
+            PoseParam& second = poses[used[k]];
             const Vec3 baseline = first.t - first.q * (second.q.conjugate() * second.t);
             int axis = 0;
             if (baseline.cwiseAbs().maxCoeff(&axis) < 1e-9) continue;
@@ -193,10 +178,9 @@ void LidarBundleAdjust(const LidarBaOptions& options, const LidarMap& map, Recon
               << summary.num_residuals_reduced << " residuals, " << summary.iterations.size() << " iterations, cost "
               << summary.initial_cost << " -> " << summary.final_cost << ", " << summary.total_time_in_seconds << " s";
 
-    for (const size_t i : used) rec.SetCamFromWorld(static_cast<uint32_t>(i), poses[i].q, poses[i].t);
-    for (size_t i = 0; i < points.size(); ++i) rec.SetPoint3DPosition(point_ids[i], points[i]);
-    rec.SetCamera(CreateCamera(rec.camera().model_name(), rec.camera().w(), rec.camera().h(), camera));
-    LogPlaneDistances("after", rec, planes);
+    for (const size_t i : used) recon.SetCamFromWorld(static_cast<uint32_t>(i), poses[i].q, poses[i].t);
+    for (size_t i = 0; i < points.size(); ++i) recon.SetPoint3DPosition(point_ids[i], points[i]);
+    recon.SetCamera(CreateCamera(recon.camera().model_name(), recon.camera().w(), recon.camera().h(), camera));
 }
 
 }  // namespace sfm
