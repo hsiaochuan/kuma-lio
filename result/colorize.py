@@ -6,8 +6,8 @@ run_colorize colors the map with them.
 
 Reads in each result folder
     images/                      <name>.jpg, where <name> is the first column of the trajectory
-    ba/traj_ba.txt               the poses that map.ply was merged with; else pgo/traj_pgo.txt, else traj_log.txt
-    map.ply                      run_merge's map (slam_test.py --if_merge)
+    ba/traj_ba.txt               the poses that the map was merged with; else pgo/traj_pgo.txt, else traj_log.txt
+    map_post.ply                 run_mls's map (slam_test.py --if_mls), else map.ply, run_merge's (--if_merge)
     colmap/database.db           COLMAP features and verified matches, else balvm/database.db
     mask.jpg                     optional, nothing is colored from its black parts (the vehicle)
 and writes
@@ -68,9 +68,10 @@ def colorize(result_dir: Path, calib: Optional[Path], sfm_config: Path, colorize
     images_dir = first_existing(result_dir, ["images"])
     # the same choice as run_merge's in slam_test.py: the map and the images must have the same poses
     poses = first_existing(result_dir, ["ba/traj_ba.txt", "pgo/traj_pgo.txt", "traj_log.txt"])
-    map_fname = first_existing(result_dir, ["map.ply"])
+    map_fname = first_existing(result_dir, ["map_post.ply", "map.ply"])
     if map_fname.stat().st_mtime < poses.stat().st_mtime:
-        print(f"  warning: {map_fname} is older than {poses}, run run_merge again if it was merged with other poses")
+        print(f"  warning: {map_fname} is older than {poses}, run run_merge and run_mls again if it was "
+              "merged with other poses")
     sfm_dir = result_dir / "sfm"
 
     if "run_sfm" in steps:
