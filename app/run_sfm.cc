@@ -141,16 +141,16 @@ bool SaveTum(const fs::path& fname, const sfm::Reconstruction& rec, const Eigen:
     return ofs.good();
 }
 
-// The calibration yaml that LoadCameraCalib reads, with the refined intrinsics.
+// The calibration yaml that LoadCamera reads, with the refined intrinsics.
 bool SaveCalib(const fs::path& fname, const CamModel& camera, const Eigen::Isometry3d& T_body_cam) {
     std::ofstream ofs(fname);
     ofs << std::setprecision(17);
     const Mat3 R = T_body_cam.linear();
     const Vec3 t = T_body_cam.translation();
     ofs << "# run_sfm: the input T_body_cam (P_body = R P_cam + t) and the refined intrinsics\n";
-    ofs << "extrin_R: [" << R(0, 0) << ", " << R(0, 1) << ", " << R(0, 2) << ",\n           " << R(1, 0) << ", "
-        << R(1, 1) << ", " << R(1, 2) << ",\n           " << R(2, 0) << ", " << R(2, 1) << ", " << R(2, 2) << "]\n";
-    ofs << "extrin_t: [" << t.x() << ", " << t.y() << ", " << t.z() << "]  # [m]\n";
+    ofs << "extrin_Ric: [" << R(0, 0) << ", " << R(0, 1) << ", " << R(0, 2) << ",\n             " << R(1, 0) << ", "
+        << R(1, 1) << ", " << R(1, 2) << ",\n             " << R(2, 0) << ", " << R(2, 1) << ", " << R(2, 2) << "]\n";
+    ofs << "extrin_tic: [" << t.x() << ", " << t.y() << ", " << t.z() << "]  # [m]\n";
     ofs << "# COLMAP cameras.txt line: CAMERA_ID MODEL WIDTH HEIGHT PARAMS[]\n"
         << "# " << camera.model_name() << ": " << camera.params_info() << "\n"
         << "camera: |\n  1 " << camera.model_name() << ' ' << camera.w() << ' ' << camera.h();
@@ -232,12 +232,11 @@ int main(int argc, char** argv) {
     fs::create_directories(out);
     const auto start = std::chrono::steady_clock::now();
 
-    const CameraCalib calib = LoadCameraCalib(calib_fname);
-    CHECK_EQ(calib.cameras.size(), 1u) << calib_fname << " must have the one camera of the images";
-    const CamModel::Ptr initial_camera = calib.cameras.begin()->second;
+    Eigen::Isometry3d T_body_cam;
+    const CamModel::Ptr initial_camera = LoadCamera(calib_fname, &T_body_cam);
 
     sfm::Reconstruction recon = LoadReconstruction(sfm::Database(database_fname), LoadPoses(pose_fname),
-                                                 calib.T_imu_cam, initial_camera, min_num_matches);
+                                                 T_body_cam, initial_camera, min_num_matches);
     sfm::LidarMap map;
     map.Load(map_fname, map_voxel_size, normal_voxel);
     map.BuildPlaneIndex();
@@ -281,9 +280,9 @@ int main(int argc, char** argv) {
         }
     }
     const fs::path traj_fname = out / "traj_sfm.txt", camera = out / "camera.yaml", sparse = out / "sparse";
-    if (!SaveTum(traj_fname, recon, calib.T_imu_cam)) LOG(FATAL) << "cannot write " << traj_fname;
+    if (!SaveTum(traj_fname, recon, T_body_cam)) LOG(FATAL) << "cannot write " << traj_fname;
     LOG(INFO) << "wrote " << traj_fname << ": the body poses of " << num_refined << " images";
-    if (!SaveCalib(camera, recon.camera(), calib.T_imu_cam)) LOG(FATAL) << "cannot write " << camera;
+    if (!SaveCalib(camera, recon.camera(), T_body_cam)) LOG(FATAL) << "cannot write " << camera;
     LOG(INFO) << "wrote " << camera << ": the refined intrinsics";
     recon.ExtractColors(images_dir);
     if (!recon.WriteColmapText(sparse.string())) LOG(FATAL) << "cannot write " << sparse;

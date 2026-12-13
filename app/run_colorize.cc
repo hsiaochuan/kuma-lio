@@ -99,8 +99,8 @@ int main(int argc, char** argv) {
     if (!fs::is_directory(images_dir)) LOG(FATAL) << "not a folder: " << images_dir;
     const auto start = std::chrono::steady_clock::now();
 
-    const CameraCalib calib = LoadCameraCalib(calib_fname);
-    CHECK_EQ(calib.cameras.size(), 1u) << calib_fname << " must have the one camera of the images";
+    Eigen::Isometry3d T_body_cam;
+    const CamModel::Ptr camera = LoadCamera(calib_fname, &T_body_cam);
 
     std::map<std::string, fs::path> image_of;
     for (const auto& entry : fs::recursive_directory_iterator(images_dir))
@@ -110,7 +110,7 @@ int main(int argc, char** argv) {
     for (const PoseLine& pose : LoadPoses(pose_fname)) {
         const auto it = image_of.find(pose.name);
         if (it == image_of.end()) continue;
-        views.push_back({it->second.string(), (pose.pose * calib.T_imu_cam).inverse()});
+        views.push_back({it->second.string(), (pose.pose * T_body_cam).inverse()});
     }
     LOG(INFO) << views.size() << " / " << image_of.size() << " images have a pose";
     CHECK(!views.empty()) << "an image <name>.jpg takes the pose <name>";
@@ -118,7 +118,7 @@ int main(int argc, char** argv) {
     sfm::LidarMap map;
     map.Load(map_fname, map_voxel_size, normal_voxel);
     const std::vector<sfm::ColoredPoint> points =
-        sfm::ColorizeLidarMap(opt, map, *calib.cameras.begin()->second, views);
+        sfm::ColorizeLidarMap(opt, map, *camera, views);
     if (points.empty()) LOG(FATAL) << "no point was colored, " << out_fname << " is not written";
     if (!sfm::WriteColoredPly(out_fname, points)) LOG(FATAL) << "cannot write " << out_fname;
     LOG(INFO) << "wrote " << out_fname << ": " << points.size() << " points, in "
