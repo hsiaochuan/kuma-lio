@@ -78,10 +78,13 @@ int main(int argc, char** argv) {
         ("depth_tolerance", po::value(&opt.depth_tolerance)->default_value(opt.depth_tolerance), "[m] a point this far behind the nearest one of its pixel is occluded")
         ("splat_radius", po::value(&opt.splat_radius)->default_value(opt.splat_radius), "[px] half size of a point in the depth image")
         ("consensus_tolerance", po::value(&opt.consensus_tolerance)->default_value(opt.consensus_tolerance), "[gray levels] a view this far from the median of the views of a point does not color it (0: no vote)")
-        ("normalize_exposure", po::value(&opt.normalize_exposure)->default_value(opt.normalize_exposure), "map the colors into the common exposure of all the images")
+        ("normalize_exposure", po::value(&opt.normalize_exposure)->default_value(opt.normalize_exposure), "map the colors into the mean exposure of all the images and compress the highlights that exceed it")
+        ("saturation_level", po::value(&opt.saturation_level)->default_value(opt.saturation_level), "[gray levels] a channel this bright is only a lower bound of the radiance")
+        ("view_smoothness", po::value(&opt.view_smoothness)->default_value(opt.view_smoothness), "how much the points follow the choice of view of their neighbors (0: not)")
+        ("highlight_knee", po::value(&opt.highlight_knee)->default_value(opt.highlight_knee), "[gray levels] colors above this are compressed, if any exceeds 255")
         ("border_margin", po::value(&opt.border_margin)->default_value(opt.border_margin), "fraction of the image over which views near the border are damped")
         ("max_incidence_angle", po::value(&opt.max_incidence_angle)->default_value(opt.max_incidence_angle), "[deg] more oblique views are ignored")
-        ("max_samples_per_point", po::value(&opt.max_samples_per_point)->default_value(opt.max_samples_per_point), "views kept per point, 9 bytes each");
+        ("max_samples_per_point", po::value(&opt.max_samples_per_point)->default_value(opt.max_samples_per_point), "views kept per point, 10 bytes each");
     // clang-format on
     po::variables_map vm;
     try {

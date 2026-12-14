@@ -5,7 +5,7 @@ run_colorize colors the map with them.
     python colorize.py <bag>_faster_lio_result [...] [--steps run_sfm run_colorize]
 
 Reads in each result folder
-    images/                      <name>.jpg, where <name> is the first column of the trajectory
+    images/                      <timestamp>.jpg, run_sfm interpolates the trajectory at the timestamps
     ba/traj_ba.txt               the poses that the map was merged with; else pgo/traj_pgo.txt, else traj_log.txt
     map_post.ply                 run_mls's map (slam_test.py --if_mls), else map.ply, run_merge's (--if_merge)
     colmap/database.db           COLMAP features and verified matches, else balvm/database.db

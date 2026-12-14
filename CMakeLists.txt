@@ -216,6 +216,7 @@ add_library(kuma_sfm STATIC
         src/sfm/triangulator.cc
         src/sfm/lidar_map.cc
         src/sfm/lidar_ba.cc
+        src/sfm/photometric_model.cc
         src/sfm/lidar_colorizer.cc
         src/rgb_image.cpp
         )

@@ -28,13 +28,16 @@
 #include <boost/program_options.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <random>
 
 #include "cameras/camera_calib.h"
 #include "pose_io.h"
@@ -49,24 +52,235 @@ using namespace kuma_lio;
 
 namespace {
 
-// The images of the database that have a pose, <pose name>.jpg for the pose <pose name> (names are compared as
-// text), and a match with another one.  T_body_cam is the camera in the body frame of the poses.
-sfm::Reconstruction LoadReconstruction(const sfm::Database& database, const std::vector<PoseLine>& poses,
-                                       const Eigen::Isometry3d& T_body_cam, const CamModel::Ptr& camera,
-                                       int min_num_matches) {
-    std::map<std::string, const PoseLine*> pose_of;
-    for (const PoseLine& pose : poses)
-        if (!pose_of.emplace(pose.name, &pose).second) LOG(FATAL) << "duplicated name in the pose file: " << pose.name;
+// The body poses T_world_body of a pose file at any time: the position is interpolated linearly, the rotation by SLERP.
+class Trajectory {
+   public:
+    // max_gap [s]: there is no pose between two poses that are farther apart.
+    Trajectory(std::vector<PoseLine> poses, double max_gap) : poses_(std::move(poses)), max_gap_(max_gap) {
+        CHECK_GE(poses_.size(), 2u) << "the pose file has less than two poses";
+        std::sort(poses_.begin(), poses_.end(), [](const PoseLine& a, const PoseLine& b) { return a.time < b.time; });
+        for (size_t i = 1; i < poses_.size(); ++i)
+            if (poses_[i].time == poses_[i - 1].time) LOG(FATAL) << "two poses at the same time: " << poses_[i].name;
+    }
 
+    // There is a pose at all the times from begin to end.
+    bool Covers(double begin, double end) const {
+        if (begin < poses_.front().time || end > poses_.back().time) return false;
+        for (size_t i = LastPoseUntil(begin); i + 1 < poses_.size() && poses_[i].time < end; ++i)
+            if (poses_[i + 1].time - poses_[i].time > max_gap_) return false;
+        return true;
+    }
+
+    // false if there is no pose at this time; at the time of a pose it is that one, whatever the gaps next to it.
+    bool Interpolate(double time, Eigen::Isometry3d* pose) const {
+        if (!(time >= poses_.front().time && time <= poses_.back().time)) return false;
+        const PoseLine& a = poses_[LastPoseUntil(time)];
+        *pose = a.pose;
+        if (a.time == time) return true;
+        const PoseLine& b = *(&a + 1);
+        if (b.time - a.time > max_gap_) return false;
+        const double alpha = (time - a.time) / (b.time - a.time);
+        pose->linear() = Eigen::Quaterniond(a.pose.linear())
+                             .slerp(alpha, Eigen::Quaterniond(b.pose.linear()))
+                             .toRotationMatrix();
+        pose->translation() = (1.0 - alpha) * a.pose.translation() + alpha * b.pose.translation();
+        return true;
+    }
+
+   private:
+    // Index of the last pose that is not after the time, which must not be before the first pose.
+    size_t LastPoseUntil(double time) const {
+        const auto it = std::upper_bound(poses_.begin(), poses_.end(), time,
+                                         [](double t, const PoseLine& pose) { return t < pose.time; });
+        return static_cast<size_t>(it - poses_.begin()) - 1;
+    }
+
+    std::vector<PoseLine> poses_;  // by time
+    double max_gap_;
+};
+
+// The timestamp [s] of the image <timestamp>.jpg; false if the name is not a number.
+bool TimeOfImage(const std::string& image_name, double* time) {
+    const std::string stem = fs::path(image_name).stem().string();
+    char* end = nullptr;
+    *time = std::strtod(stem.c_str(), &end);
+    return !stem.empty() && *end == '\0' && std::isfinite(*time);
+}
+
+/**
+ * @brief Constant offset [s] of the image timestamps: the image stamped s was taken at the time s + offset of the
+ * trajectory.  The matches of two images must lie on the epipolar lines that the trajectory predicts for the offset.
+ * This needs neither 3D points nor an initial guess: the cost, the mean over the image pairs of the truncated squared
+ * Sampson distances, is searched exhaustively in +- max_offset, which is enlarged if the minimum is not inside.
+ * Fatal if there is no clear minimum.
+ */
+class TimeOffsetEstimator {
+   public:
+    TimeOffsetEstimator(const sfm::Database& database, const Trajectory& trajectory,
+                        const Eigen::Isometry3d& T_body_cam, const CamModel& camera)
+        : trajectory_(trajectory), T_body_cam_(T_body_cam) {
+        constexpr int kMinNumMatches = 30;
+        constexpr size_t kMaxNumMatches = 100;   // a random subset of the matches of a pair is enough
+        constexpr double kMaxTimeBetween = 20.0;  // [s] between the images of a pair: the trajectory drifts
+
+        const std::vector<int> focal = sfm::GetParamGroups(camera).focal;
+        CHECK(!focal.empty()) << camera.model_name() << " has no focal length";
+        focal_length_ = camera.params()[focal[0]];
+        std::map<uint32_t, double> time_of;
+        for (const sfm::DatabaseImage& image : database.ReadImages()) {
+            double time;
+            if (TimeOfImage(image.name, &time)) time_of.emplace(image.id, time);
+        }
+        std::map<uint32_t, std::vector<Vec2>> keypoints;  // of the images read so far
+        auto keypoints_of = [&](uint32_t image) -> const std::vector<Vec2>& {
+            const auto [it, is_new] = keypoints.try_emplace(image);
+            if (is_new) it->second = database.ReadKeypoints(image);
+            return it->second;
+        };
+        std::mt19937 random(0);
+        for (sfm::DatabaseMatches& pair : database.ReadInlierMatches(kMinNumMatches)) {
+            const auto time1 = time_of.find(pair.image_id1), time2 = time_of.find(pair.image_id2);
+            if (time1 == time_of.end() || time2 == time_of.end()) continue;
+            if (std::abs(time1->second - time2->second) > kMaxTimeBetween) continue;
+            const std::vector<Vec2>&keypoints1 = keypoints_of(pair.image_id1),
+                                  &keypoints2 = keypoints_of(pair.image_id2);
+            std::shuffle(pair.matches.begin(), pair.matches.end(), random);
+            ImagePair result{time1->second, time2->second, {}};
+            for (const auto& [k1, k2] : pair.matches) {
+                if (result.matches.size() == kMaxNumMatches) break;
+                Vec2 x1, x2;
+                if (k1 < keypoints1.size() && k2 < keypoints2.size() && camera.CamFromImg(keypoints1[k1], &x1) &&
+                    camera.CamFromImg(keypoints2[k2], &x2) && x1.allFinite() && x2.allFinite())
+                    result.matches.emplace_back(x1.homogeneous(), x2.homogeneous());
+            }
+            if (!result.matches.empty()) pairs_.push_back(std::move(result));
+        }
+    }
+
+    double Estimate(double max_offset) const {
+        constexpr double kCoarseStep = 0.02, kFineStep = 0.002;  // [s]
+        constexpr int kMaxNumSearches = 4;                       // each over twice the interval of the last one
+        constexpr int kBorder = 5;             // a minimum this many coarse steps from the border may be outside
+        constexpr double kMaxCostRatio = 0.85;  // of the minimum to the median of the curve: about 0.7 for a true one
+        constexpr size_t kMinNumPairs = 20;
+
+        for (int search = 0; search < kMaxNumSearches; ++search, max_offset *= 2.0) {
+            // the same pairs for all the offsets, otherwise a change of the set could move the minimum
+            const std::vector<const ImagePair*> pairs = SelectPairs(max_offset);
+            if (pairs.size() < kMinNumPairs) {
+                LOG(WARNING) << "time offset: only " << pairs.size() << " of " << pairs_.size()
+                             << " image pairs can be used in +-" << max_offset << " s";
+                break;
+            }
+            const int n = static_cast<int>(std::ceil(max_offset / kCoarseStep));
+            std::vector<double> costs;
+            for (int i = -n; i <= n; ++i)
+                costs.push_back(Cost(pairs, std::clamp(i * kCoarseStep, -max_offset, max_offset)));
+            const int best = static_cast<int>(std::min_element(costs.begin(), costs.end()) - costs.begin());
+            const double min_cost = costs[best];
+            std::nth_element(costs.begin(), costs.begin() + n, costs.end());
+            const double median_cost = costs[n];
+            LOG(INFO) << "time offset: " << pairs.size() << " image pairs, search in +-" << max_offset
+                      << " s, minimum at " << (best - n) * kCoarseStep << " s, cost " << min_cost << " px^2, median "
+                      << median_cost;
+            if (best < kBorder || best > 2 * n - kBorder || min_cost > kMaxCostRatio * median_cost) continue;
+
+            constexpr int kNumFine = 10;  // steps to the neighbors on the coarse grid
+            std::array<double, 2 * kNumFine + 1> fine;
+            const double center = (best - n) * kCoarseStep;
+            for (int i = 0; i <= 2 * kNumFine; ++i) fine[i] = Cost(pairs, center + (i - kNumFine) * kFineStep);
+            const int m = static_cast<int>(std::min_element(fine.begin(), fine.end()) - fine.begin());
+            double offset = center + (m - kNumFine) * kFineStep;
+            if (m > 0 && m < 2 * kNumFine) {  // the vertex of the parabola through the minimum and its neighbors
+                const double curvature = fine[m - 1] - 2.0 * fine[m] + fine[m + 1];
+                if (curvature > 0.0) offset += 0.5 * kFineStep * (fine[m - 1] - fine[m + 1]) / curvature;
+            }
+            return offset;
+        }
+        LOG(FATAL) << "the time offset of the images cannot be estimated, no offset agrees clearly better with the "
+                      "matches than the others: check the timestamps, T_body_cam and the intrinsics, or use the "
+                      "timestamps as they are (--estimate_time_offset 0)";
+        return 0.0;
+    }
+
+   private:
+    struct ImagePair {
+        double time1, time2;
+        std::vector<std::pair<Vec3, Vec3>> matches;  // (x / z, y / z, 1) in the two camera frames
+    };
+
+    Eigen::Isometry3d CameraPose(double time) const {
+        Eigen::Isometry3d pose;
+        CHECK(trajectory_.Interpolate(time, &pose));
+        return pose * T_body_cam_;
+    }
+
+    // The pairs with poses and with a baseline at all the offsets: without one, the epipolar lines are noise.
+    std::vector<const ImagePair*> SelectPairs(double max_offset) const {
+        constexpr double kMinBaseline = 1.0;  // [m]
+        constexpr double kStep = 0.5;         // [s] between the offsets where the baseline is checked
+        const int num_steps = static_cast<int>(std::ceil(2.0 * max_offset / kStep));
+        std::vector<const ImagePair*> selected;
+        for (const ImagePair& pair : pairs_) {
+            bool is_good = trajectory_.Covers(pair.time1 - max_offset, pair.time1 + max_offset) &&
+                           trajectory_.Covers(pair.time2 - max_offset, pair.time2 + max_offset);
+            for (int i = 0; is_good && i <= num_steps; ++i) {
+                const double offset = max_offset * (2.0 * i / num_steps - 1.0);
+                is_good = (CameraPose(pair.time1 + offset).translation() -
+                           CameraPose(pair.time2 + offset).translation()).norm() > kMinBaseline;
+            }
+            if (is_good) selected.push_back(&pair);
+        }
+        return selected;
+    }
+
+    double Cost(const std::vector<const ImagePair*>& pairs, double offset) const {
+        constexpr double kMaxDistance = 3.0;  // [px] larger ones cost the same
+        std::vector<double> costs(pairs.size());  // summed in order: the result does not depend on the threads
+#pragma omp parallel for schedule(static)
+        for (size_t i = 0; i < pairs.size(); ++i) {
+            const ImagePair& pair = *pairs[i];
+            const Eigen::Isometry3d T_cam2_cam1 =
+                CameraPose(pair.time2 + offset).inverse() * CameraPose(pair.time1 + offset);
+            const Vec3 t = T_cam2_cam1.translation();
+            Mat3 t_cross;
+            t_cross << 0, -t.z(), t.y(), t.z(), 0, -t.x(), -t.y(), t.x(), 0;
+            const Mat3 E = t_cross * T_cam2_cam1.linear();
+            double sum = 0.0;
+            for (const auto& [x1, x2] : pair.matches) {
+                const Vec3 line2 = E * x1, line1 = E.transpose() * x2;
+                const double error = focal_length_ * x2.dot(line2);
+                const double norm2 = line1.head<2>().squaredNorm() + line2.head<2>().squaredNorm();
+                sum += std::min(error * error / std::max(norm2, 1e-300), kMaxDistance * kMaxDistance);
+            }
+            costs[i] = sum / static_cast<double>(pair.matches.size());
+        }
+        double sum = 0.0;
+        for (const double cost : costs) sum += cost;
+        return sum / static_cast<double>(costs.size());
+    }
+
+    const Trajectory& trajectory_;
+    const Eigen::Isometry3d T_body_cam_;
+    double focal_length_;  // [px]
+    std::vector<ImagePair> pairs_;
+};
+
+// The images <timestamp>.jpg of the database that the trajectory has a pose for, at the timestamp + time_offset, and
+// that have a match with another one.  T_body_cam is the camera in the body frame of the trajectory.
+sfm::Reconstruction LoadReconstruction(const sfm::Database& database, const Trajectory& trajectory,
+                                       double time_offset, const Eigen::Isometry3d& T_body_cam,
+                                       const CamModel::Ptr& camera, int min_num_matches) {
     const std::vector<sfm::DatabaseImage> db_images = database.ReadImages();
-    std::map<uint32_t, const PoseLine*> posed;  // by database image id
+    std::map<uint32_t, Eigen::Isometry3d> posed;  // T_world_body by database image id
     for (const sfm::DatabaseImage& image : db_images) {
-        const auto it = pose_of.find(fs::path(image.name).stem().string());
-        if (it == pose_of.end()) continue;
+        double time;
+        Eigen::Isometry3d pose;
+        if (!TimeOfImage(image.name, &time) || !trajectory.Interpolate(time + time_offset, &pose)) continue;
         CHECK(image.width == camera->w() && image.height == camera->h())
             << image.name << " is " << image.width << "x" << image.height << " in the database, the calibration "
             << camera->w() << "x" << camera->h();
-        posed.emplace(image.id, it->second);
+        posed.emplace(image.id, pose);
     }
 
     std::vector<sfm::DatabaseMatches> db_pairs = database.ReadInlierMatches(min_num_matches);
@@ -82,7 +296,8 @@ sfm::Reconstruction LoadReconstruction(const sfm::Database& database, const std:
     }
     LOG(INFO) << "images: " << db_images.size() << " in the database, " << posed.size() << " with a pose, "
               << index_of.size() << " of them matched by " << db_pairs.size() << " pairs";
-    CHECK_GE(index_of.size(), 2u) << "no two matched images have a pose: an image <name>.jpg takes the pose <name>";
+    CHECK_GE(index_of.size(), 2u) << "no two matched images have a pose: the image <timestamp>.jpg takes the "
+                                      "pose at that time";
 
     std::vector<sfm::Image> images;
     for (const sfm::DatabaseImage& db_image : db_images) {
@@ -92,7 +307,7 @@ sfm::Reconstruction LoadReconstruction(const sfm::Database& database, const std:
         sfm::Image image;
         image.id = db_image.id;
         image.name = db_image.name;
-        const Eigen::Isometry3d cam_from_world = (posed.at(db_image.id)->pose * T_body_cam).inverse();
+        const Eigen::Isometry3d cam_from_world = (posed.at(db_image.id) * T_body_cam).inverse();
         image.SetCamFromWorld(Eigen::Quaterniond(cam_from_world.linear()), cam_from_world.translation());
         for (const Vec2& xy : database.ReadKeypoints(db_image.id)) {
             sfm::Point2D point;
@@ -177,18 +392,23 @@ int main(int argc, char** argv) {
     double map_voxel_size = 0.0, normal_voxel = 0.2;
     int num_iterations = 5, min_num_matches = 15;
     double initial_max_reproj_error = 16.0, max_reproj_error = 4.0, min_tri_angle = 1.5;
+    bool estimate_time_offset = false;
+    double max_time_offset = 2.0, max_pose_gap = 0.5;
     sfm::LidarBaOptions ba;
     po::options_description desc("run_sfm --pose_fname <file> --map_fname <file> --images_dir <dir> "
                                  "--database_fname <file> --calib_fname <file> [options]");
     // clang-format off
     desc.add_options()
         ("help,h", "show this help")
-        ("pose_fname", po::value(&pose_fname), "body poses T_world_body (run_ba's traj_ba.txt), one \"<name> x y z qx qy qz qw\" per line; the image <name>.jpg takes the pose <name>, compared as text")
+        ("pose_fname", po::value(&pose_fname), "trajectory of the body poses T_world_body (run_ba's traj_ba.txt), one \"<timestamp> x y z qx qy qz qw\" per line; the initial pose of the image <timestamp>.jpg is interpolated")
         ("map_fname", po::value(&map_fname), "merged point cloud in the world frame (run_merge's or run_mls's)")
         ("images_dir", po::value(&images_dir), "folder of the images")
         ("database_fname", po::value(&database_fname), "COLMAP database.db with the features and the verified matches of the images")
         ("calib_fname", po::value(&calib_fname), "camera yaml like config/camera/mars_lvig_hk.yaml: the intrinsics and T_body_cam")
         ("out,o", po::value(&out_dir), "output folder; default <images_dir>/../sfm")
+        ("estimate_time_offset", po::value(&estimate_time_offset)->default_value(estimate_time_offset), "estimate a constant offset between the timestamps of the images and the trajectory from the matches, and interpolate the initial poses at the corrected times; 0: at the timestamps")
+        ("max_time_offset", po::value(&max_time_offset)->default_value(max_time_offset), "[s] the offset is searched in +- this, and farther if it is not found there")
+        ("max_pose_gap", po::value(&max_pose_gap)->default_value(max_pose_gap), "[s] no pose is interpolated between two poses that are farther apart")
         ("map_voxel_size", po::value(&map_voxel_size)->default_value(map_voxel_size), "[m] downsampling of the map (0: off)")
         ("normal_voxel", po::value(&normal_voxel)->default_value(normal_voxel), "[m] normals of a map without them are fitted over 3x3x3 voxels of this size")
         ("min_num_matches", po::value(&min_num_matches)->default_value(min_num_matches), "image pairs with fewer verified matches are ignored")
@@ -220,6 +440,8 @@ int main(int argc, char** argv) {
     CHECK_GE(num_iterations, 1);
     CHECK_GT(max_reproj_error, 0.0);
     CHECK_GE(initial_max_reproj_error, max_reproj_error);
+    CHECK_GT(max_time_offset, 0.0);
+    CHECK_GT(max_pose_gap, 0.0);
     CHECK_GT(ba.max_correspondence_distance, 0.0);
     CHECK_GT(ba.plane_sigma, 0.0);
     CHECK_GT(ba.plane_loss_scale, 0.0);
@@ -235,8 +457,17 @@ int main(int argc, char** argv) {
     Eigen::Isometry3d T_body_cam;
     const CamModel::Ptr initial_camera = LoadCamera(calib_fname, &T_body_cam);
 
-    sfm::Reconstruction recon = LoadReconstruction(sfm::Database(database_fname), LoadPoses(pose_fname),
-                                                 T_body_cam, initial_camera, min_num_matches);
+    const sfm::Database database(database_fname);
+    const Trajectory trajectory(LoadPoses(pose_fname), max_pose_gap);
+    double time_offset = 0.0;
+    if (estimate_time_offset) {
+        time_offset =
+            TimeOffsetEstimator(database, trajectory, T_body_cam, *initial_camera).Estimate(max_time_offset);
+        LOG(INFO) << "time offset: the image stamped s was taken at s " << (time_offset < 0 ? "- " : "+ ")
+                  << std::abs(time_offset) << " s";
+    }
+    sfm::Reconstruction recon =
+        LoadReconstruction(database, trajectory, time_offset, T_body_cam, initial_camera, min_num_matches);
     sfm::LidarMap map;
     map.Load(map_fname, map_voxel_size, normal_voxel);
     map.BuildPlaneIndex();
