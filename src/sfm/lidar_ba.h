@@ -47,9 +47,10 @@ struct LidarBaOptions {
  */
 void LidarBundleAdjust(const LidarBaOptions& options, const LidarMap& map, Reconstruction* reconstruction);
 
-// The positions in CamModel::params() of fx, fy / cx, cy / the rest, from CamModel::params_info().
+// The positions in CamModel::params() of fx, fy / cx, cy / w, h (of a spherical camera, they are never refined) / the
+// rest, from CamModel::params_info().
 struct CameraParamGroups {
-    std::vector<int> focal, principal_point, extra;
+    std::vector<int> focal, principal_point, size, extra;
 };
 CameraParamGroups GetParamGroups(const CamModel& camera);
 

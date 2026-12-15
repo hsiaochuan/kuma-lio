@@ -133,9 +133,14 @@ Reconstruction::Reconstruction(CamModel::Ptr camera, std::vector<Image> images,
 void Reconstruction::SetCamera(CamModel::Ptr camera) {
     CHECK(camera);
     camera_ = std::move(camera);
+    const bool is_spherical = IsSpherical(camera_->model_id());
 #pragma omp parallel for schedule(dynamic, 1)
     for (size_t i = 0; i < images_.size(); ++i)
         for (Point2D& p : images_[i].points2D) {
+            if (is_spherical) {  // CamFromImg has only the rays with z > 0
+                p.ray = camera_->bearing(p.xy);
+                continue;
+            }
             Vec2 xy;
             p.ray = camera_->CamFromImg(p.xy, &xy) ? Vec3(xy.homogeneous().normalized())
                                                    : Vec3::Constant(std::numeric_limits<double>::quiet_NaN());
@@ -233,20 +238,32 @@ Point3DId Reconstruction::MergePoints3D(Point3DId id1, Point3DId id2) {
     return AddPoint3D(xyz, track);
 }
 
+bool Reconstruction::HasPositiveDepth(const Observation& obs, const Vec3& xyz) const {
+    const Vec3 X = images_[obs.image].CamFromWorld(xyz);
+    if (IsSpherical(camera_->model_id())) return X.dot(GetPoint2D(obs).ray) > 0.0;
+    return X.z() >= std::numeric_limits<double>::epsilon();
+}
+
 double Reconstruction::SquaredReprojectionError(const Observation& obs, const Vec3& xyz) const {
     const Image& image = images_[obs.image];
+    if (IsSpherical(camera_->model_id())) {
+        const double cos_angle = GetPoint2D(obs).ray.dot(image.CamFromWorld(xyz).normalized());
+        const double error = std::acos(std::clamp(cos_angle, -1.0, 1.0)) * camera_->w() / (2.0 * M_PI);
+        return error * error;
+    }
     Vec2 uv;
     if (!camera_->ImgFromCam(image.CamFromWorld(xyz), &uv)) return std::numeric_limits<double>::max();
     return (uv - image.points2D[obs.point2D].xy).squaredNorm();
 }
 
 size_t Reconstruction::FilterNegativeDepth() {
+    if (IsSpherical(camera_->model_id())) return 0;
     size_t num_filtered = 0;
     for (uint32_t i = 0; i < images_.size(); ++i)
         for (uint32_t k = 0; k < images_[i].points2D.size(); ++k) {
             const Point3DId id = images_[i].points2D[k].point3D_id;
             if (id == kNoPoint3D) continue;
-            if (images_[i].CamFromWorld(points3D_.at(id).xyz).z() >= std::numeric_limits<double>::epsilon()) continue;
+            if (HasPositiveDepth({i, k}, points3D_.at(id).xyz)) continue;
             DeleteObservation({i, k});
             ++num_filtered;
         }

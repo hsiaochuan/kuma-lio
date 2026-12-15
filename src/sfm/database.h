@@ -39,6 +39,7 @@ struct DatabaseImage {
     std::string name;  // relative to the image folder the features were extracted from
     uint32_t width = 0;
     uint32_t height = 0;
+    int camera_model = -1;  // CameraModelId that the matches were verified with
 };
 
 // The geometrically verified matches of an image pair (by database image id), as keypoint indices.

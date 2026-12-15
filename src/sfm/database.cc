@@ -87,7 +87,7 @@ Database::~Database() { sqlite3_close(db_); }
 std::vector<DatabaseImage> Database::ReadImages() const {
     std::vector<DatabaseImage> images;
     Statement stmt(db_,
-                   "SELECT images.image_id, images.name, cameras.width, cameras.height FROM images "
+                   "SELECT images.image_id, images.name, cameras.width, cameras.height, cameras.model FROM images "
                    "JOIN cameras ON images.camera_id = cameras.camera_id ORDER BY images.image_id;");
     while (stmt.Step()) {
         DatabaseImage image;
@@ -95,6 +95,7 @@ std::vector<DatabaseImage> Database::ReadImages() const {
         image.name = stmt.Text(1);
         image.width = static_cast<uint32_t>(stmt.Int(2));
         image.height = static_cast<uint32_t>(stmt.Int(3));
+        image.camera_model = static_cast<int>(stmt.Int(4));
         images.push_back(std::move(image));
     }
     return images;

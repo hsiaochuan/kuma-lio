@@ -36,7 +36,7 @@ namespace kuma_lio {
 namespace sfm {
 
 // The projections of cameras/*.h that the bundle adjustment supports, as templates for the automatic differentiation:
-// ImgFromCam is of a point with z > 0, the parameters are in COLMAP's order.
+// ImgFromCam is of a point with z > 0, or of any point if kIsSpherical; the parameters are in COLMAP's order.
 namespace projection {
 
 template <typename T>
@@ -57,6 +57,7 @@ V2<T> ToPixelOneFocal(const T* p, const T& u, const T& v) {
 
 struct SimplePinhole {
     static constexpr int kNumParams = 3;
+    static constexpr bool kIsSpherical = false;
     template <typename T>
     static V2<T> ImgFromCam(const T* p, const V3<T>& X) {
         return ToPixelOneFocal<T>(p, X[0] / X[2], X[1] / X[2]);
@@ -65,6 +66,7 @@ struct SimplePinhole {
 
 struct Pinhole {
     static constexpr int kNumParams = 4;
+    static constexpr bool kIsSpherical = false;
     template <typename T>
     static V2<T> ImgFromCam(const T* p, const V3<T>& X) {
         return ToPixel<T>(p, X[0] / X[2], X[1] / X[2]);
@@ -73,6 +75,7 @@ struct Pinhole {
 
 struct SimpleRadial {
     static constexpr int kNumParams = 4;
+    static constexpr bool kIsSpherical = false;
     template <typename T>
     static V2<T> ImgFromCam(const T* p, const V3<T>& X) {
         const T u = X[0] / X[2], v = X[1] / X[2];
@@ -83,6 +86,7 @@ struct SimpleRadial {
 
 struct Radial {
     static constexpr int kNumParams = 5;
+    static constexpr bool kIsSpherical = false;
     template <typename T>
     static V2<T> ImgFromCam(const T* p, const V3<T>& X) {
         const T u = X[0] / X[2], v = X[1] / X[2];
@@ -94,6 +98,7 @@ struct Radial {
 
 struct OpenCV {
     static constexpr int kNumParams = 8;
+    static constexpr bool kIsSpherical = false;
     template <typename T>
     static V2<T> ImgFromCam(const T* p, const V3<T>& X) {
         const T u = X[0] / X[2], v = X[1] / X[2];
@@ -106,6 +111,7 @@ struct OpenCV {
 
 struct FullOpenCV {
     static constexpr int kNumParams = 12;
+    static constexpr bool kIsSpherical = false;
     template <typename T>
     static V2<T> ImgFromCam(const T* p, const V3<T>& X) {
         const T u = X[0] / X[2], v = X[1] / X[2];
@@ -119,6 +125,7 @@ struct FullOpenCV {
 
 struct OpenCVFisheye {
     static constexpr int kNumParams = 8;
+    static constexpr bool kIsSpherical = false;
     template <typename T>
     static V2<T> ImgFromCam(const T* p, const V3<T>& X) {
         using std::atan2;
@@ -134,6 +141,20 @@ struct OpenCVFisheye {
             scale = T(1) / X[2];  // on the optical axis, where sqrt has no derivative
         }
         return ToPixel<T>(p, X[0] * scale, X[1] * scale);
+    }
+};
+
+// w, h: the size of the image
+struct Equirectangular {
+    static constexpr int kNumParams = 2;
+    static constexpr bool kIsSpherical = true;
+    template <typename T>
+    static V2<T> ImgFromCam(const T* p, const V3<T>& X) {
+        using std::atan2;
+        using std::sqrt;
+        const T theta = atan2(X[0], X[2]);
+        const T phi = atan2(-X[1], sqrt(X[0] * X[0] + X[2] * X[2]));
+        return V2<T>((theta / T(2.0 * M_PI) + T(0.5)) * p[0], (T(0.5) - phi / T(M_PI)) * p[1]);
     }
 };
 
@@ -153,13 +174,18 @@ class ReprojectionError {
     bool operator()(const T* q, const T* t, const T* point, const T* camera, T* residual) const {
         using V3 = Eigen::Matrix<T, 3, 1>;
         const V3 X = Eigen::Map<const Eigen::Quaternion<T>>(q) * Eigen::Map<const V3>(point) + Eigen::Map<const V3>(t);
-        if (X[2] < T(std::numeric_limits<double>::epsilon())) {  // behind the camera: no constraint
+        const T depth = Projection::kIsSpherical ? T(X[0] * X[0] + X[2] * X[2]) : X[2];
+        if (depth < T(std::numeric_limits<double>::epsilon())) {  // behind the camera, or at a pole: no constraint
             residual[0] = residual[1] = T(0);
             return true;
         }
         const Eigen::Matrix<T, 2, 1> uv = Projection::template ImgFromCam<T>(camera, X);
         residual[0] = uv[0] - T(xy_[0]);
         residual[1] = uv[1] - T(xy_[1]);
+        if constexpr (Projection::kIsSpherical) {  // the left and the right border of the image are the same direction
+            using std::floor;
+            residual[0] -= camera[0] * floor(residual[0] / camera[0] + T(0.5));
+        }
         return true;
     }
 
@@ -177,6 +203,7 @@ inline ceres::CostFunction* CreateReprojectionError(CameraModelId model, const V
         case CameraModelId::kOpenCV: return ReprojectionError<projection::OpenCV>::Create(xy);
         case CameraModelId::kFullOpenCV: return ReprojectionError<projection::FullOpenCV>::Create(xy);
         case CameraModelId::kOpenCVFisheye: return ReprojectionError<projection::OpenCVFisheye>::Create(xy);
+        case CameraModelId::kEquirectangular: return ReprojectionError<projection::Equirectangular>::Create(xy);
         default: return nullptr;
     }
 }

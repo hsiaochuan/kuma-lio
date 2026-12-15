@@ -57,7 +57,15 @@ double AngularError(const Reconstruction& recon, const Observation& obs, const V
 bool Triangulate(const Reconstruction& recon, const std::vector<Observation>& observations, double min_angle,
                  Vec3* xyz) {
     Vec4 X;
-    if (observations.size() == 2) {
+    if (observations.size() == 2 && IsSpherical(recon.camera().model_id())) {
+        Eigen::Matrix<double, 6, 4> A;
+        for (int i = 0; i < 2; ++i) {
+            const Mat34& P = recon.images()[observations[i].image].ProjectionMatrix();
+            const Vec3& ray = recon.GetPoint2D(observations[i]).ray;
+            A.middleRows<3>(3 * i) = P - ray * (ray.transpose() * P);
+        }
+        X = Eigen::JacobiSVD<Eigen::Matrix<double, 6, 4>>(A, Eigen::ComputeFullV).matrixV().col(3);
+    } else if (observations.size() == 2) {
         Mat4 A;
         for (int i = 0; i < 2; ++i) {
             const Mat34& P = recon.images()[observations[i].image].ProjectionMatrix();
@@ -82,7 +90,7 @@ bool Triangulate(const Reconstruction& recon, const std::vector<Observation>& ob
     *xyz = X.hnormalized();
 
     for (const Observation& obs : observations)
-        if (!(recon.images()[obs.image].CamFromWorld(*xyz).z() >= std::numeric_limits<double>::epsilon())) return false;
+        if (!recon.HasPositiveDepth(obs, *xyz)) return false;
     for (size_t i = 1; i < observations.size(); ++i)
         for (size_t j = 0; j < i; ++j)
             if (TriangulationAngle(recon.images()[observations[i].image].center(),

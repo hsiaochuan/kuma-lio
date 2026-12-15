@@ -49,7 +49,7 @@ using Track = std::vector<Observation>;
 
 struct Point2D {
     Vec2 xy;   // [px]
-    Vec3 ray;  // unit ray (x, y, 1) / |.| in the camera frame, NaN if the pixel has none
+    Vec3 ray;  // unit ray in the camera frame, z > 0 except for a spherical camera; NaN if the pixel has none
     Point3DId point3D_id = kNoPoint3D;
     bool HasPoint3D() const { return point3D_id != kNoPoint3D; }
     bool HasRay() const { return ray.allFinite(); }
@@ -165,11 +165,14 @@ class Reconstruction {
     void DeleteObservation(const Observation& obs);  // with its point if only one observation would remain
     Point3DId MergePoints3D(Point3DId id1, Point3DId id2);
 
-    // [px^2], the largest double if the point does not project into the image.
+    // The point is in front of the camera, for a spherical camera on the side that the ray of the keypoint points to.
+    bool HasPositiveDepth(const Observation& obs, const Vec3& xyz) const;
+    // [px^2], the largest double if the point does not project into the image.  For a spherical camera it is the angle
+    // to the ray, in pixels at the equator: pixels jump at the seam of the image and are stretched at the poles.
     double SquaredReprojectionError(const Observation& obs, const Vec3& xyz) const;
 
     // The filters return the number of removed observations.
-    size_t FilterNegativeDepth();
+    size_t FilterNegativeDepth();  // not for a spherical camera, it sees all the directions
     // Observations above max_reproj_error [px], then points without a pair of rays min_tri_angle [deg] apart.
     size_t FilterPoints3D(double max_reproj_error, double min_tri_angle);
 

@@ -218,6 +218,7 @@ add_library(kuma_sfm STATIC
         src/sfm/lidar_ba.cc
         src/sfm/photometric_model.cc
         src/sfm/lidar_colorizer.cc
+        src/sfm/lvba.cc
         src/rgb_image.cpp
         )
 target_include_directories(kuma_sfm PRIVATE third_party/stb ${SQLite3_INCLUDE_DIR})
@@ -234,6 +235,9 @@ target_link_libraries(kuma_sfm
 
 add_executable(run_sfm app/run_sfm.cc)
 target_link_libraries(run_sfm kuma_sfm Boost::program_options)
+
+add_executable(run_lvba app/run_lvba.cc)
+target_link_libraries(run_lvba kuma_sfm Boost::program_options)
 
 add_executable(run_colorize app/run_colorize.cc)
 target_link_libraries(run_colorize kuma_sfm Boost::program_options)

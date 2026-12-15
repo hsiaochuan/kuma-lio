@@ -123,9 +123,22 @@ class TimeOffsetEstimator {
         constexpr size_t kMaxNumMatches = 100;   // a random subset of the matches of a pair is enough
         constexpr double kMaxTimeBetween = 20.0;  // [s] between the images of a pair: the trajectory drifts
 
-        const std::vector<int> focal = sfm::GetParamGroups(camera).focal;
-        CHECK(!focal.empty()) << camera.model_name() << " has no focal length";
-        focal_length_ = camera.params()[focal[0]];
+        const bool is_spherical = IsSpherical(camera.model_id());
+        if (is_spherical) {
+            focal_length_ = camera.w() / (2.0 * M_PI);
+        } else {
+            const std::vector<int> focal = sfm::GetParamGroups(camera).focal;
+            CHECK(!focal.empty()) << camera.model_name() << " has no focal length";
+            focal_length_ = camera.params()[focal[0]];
+        }
+        // homogeneous coordinates in the camera frame: the unit ray of a spherical camera, else (x / z, y / z, 1)
+        auto to_camera = [&](const Vec2& xy, Vec3* x) {
+            if (is_spherical) return camera.CamRayFromImg(xy, x) && x->allFinite();
+            Vec2 normalized;
+            if (!camera.CamFromImg(xy, &normalized) || !normalized.allFinite()) return false;
+            *x = normalized.homogeneous();
+            return true;
+        };
         std::map<uint32_t, double> time_of;
         for (const sfm::DatabaseImage& image : database.ReadImages()) {
             double time;
@@ -148,10 +161,10 @@ class TimeOffsetEstimator {
             ImagePair result{time1->second, time2->second, {}};
             for (const auto& [k1, k2] : pair.matches) {
                 if (result.matches.size() == kMaxNumMatches) break;
-                Vec2 x1, x2;
-                if (k1 < keypoints1.size() && k2 < keypoints2.size() && camera.CamFromImg(keypoints1[k1], &x1) &&
-                    camera.CamFromImg(keypoints2[k2], &x2) && x1.allFinite() && x2.allFinite())
-                    result.matches.emplace_back(x1.homogeneous(), x2.homogeneous());
+                Vec3 x1, x2;
+                if (k1 < keypoints1.size() && k2 < keypoints2.size() && to_camera(keypoints1[k1], &x1) &&
+                    to_camera(keypoints2[k2], &x2))
+                    result.matches.emplace_back(x1, x2);
             }
             if (!result.matches.empty()) pairs_.push_back(std::move(result));
         }
@@ -206,7 +219,7 @@ class TimeOffsetEstimator {
    private:
     struct ImagePair {
         double time1, time2;
-        std::vector<std::pair<Vec3, Vec3>> matches;  // (x / z, y / z, 1) in the two camera frames
+        std::vector<std::pair<Vec3, Vec3>> matches;  // homogeneous, in the two camera frames
     };
 
     Eigen::Isometry3d CameraPose(double time) const {
@@ -262,7 +275,7 @@ class TimeOffsetEstimator {
 
     const Trajectory& trajectory_;
     const Eigen::Isometry3d T_body_cam_;
-    double focal_length_;  // [px]
+    double focal_length_;  // [px], of a spherical camera the pixels per radian at the equator
     std::vector<ImagePair> pairs_;
 };
 
@@ -280,6 +293,10 @@ sfm::Reconstruction LoadReconstruction(const sfm::Database& database, const Traj
         CHECK(image.width == camera->w() && image.height == camera->h())
             << image.name << " is " << image.width << "x" << image.height << " in the database, the calibration "
             << camera->w() << "x" << camera->h();
+        CHECK(!IsSpherical(camera->model_id()) || image.camera_model == static_cast<int>(camera->model_id()))
+            << image.name << " is not " << camera->model_name() << " in the database, so its matches were verified as "
+            << "those of another camera: extract the features with --ImageReader.camera_model " << camera->model_name()
+            << " (COLMAP 4.1 or later)";
         posed.emplace(image.id, pose);
     }
 
@@ -330,8 +347,9 @@ void CheckCamera(const CamModel& camera, const CamModel& initial) {
     bool plausible = std::all_of(p.begin(), p.end(), [](double v) { return std::isfinite(v); });
     const double size = std::max(camera.w(), camera.h());
     for (const int i : groups.focal) plausible = plausible && p[i] > 0.1 * size && p[i] < 10.0 * size;
-    plausible = plausible && p[groups.principal_point[0]] >= 0 && p[groups.principal_point[0]] <= camera.w() &&
-                p[groups.principal_point[1]] >= 0 && p[groups.principal_point[1]] <= camera.h();
+    if (!groups.principal_point.empty())  // a spherical camera has none
+        plausible = plausible && p[groups.principal_point[0]] >= 0 && p[groups.principal_point[0]] <= camera.w() &&
+                    p[groups.principal_point[1]] >= 0 && p[groups.principal_point[1]] <= camera.h();
     for (const int i : groups.extra)
         plausible = plausible && std::abs(p[i]) <= std::max(1.0, 2.0 * std::abs(initial.params()[i]));
     std::ostringstream params;

@@ -65,10 +65,13 @@ CameraParamGroups GetParamGroups(const CamModel& camera) {
             groups.focal.push_back(i);
         else if (name == "cx" || name == "cy")
             groups.principal_point.push_back(i);
+        else if (name == "w" || name == "h")
+            groups.size.push_back(i);
         else
             groups.extra.push_back(i);
     }
-    CHECK_EQ(groups.focal.size() + groups.principal_point.size() + groups.extra.size(), camera.params().size());
+    CHECK_EQ(groups.focal.size() + groups.principal_point.size() + groups.size.size() + groups.extra.size(),
+             camera.params().size());
     return groups;
 }
 
@@ -125,7 +128,7 @@ void LidarBundleAdjust(const LidarBaOptions& options, const LidarMap& map, Recon
                                  points[point_index.at(m.id)].data());
 
     const CameraParamGroups groups = GetParamGroups(recon.camera());
-    std::vector<int> constant;
+    std::vector<int> constant = groups.size;
     if (!options.refine_focal_length) constant.insert(constant.end(), groups.focal.begin(), groups.focal.end());
     if (!options.refine_principal_point)
         constant.insert(constant.end(), groups.principal_point.begin(), groups.principal_point.end());
