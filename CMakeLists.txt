@@ -239,5 +239,9 @@ target_link_libraries(run_sfm kuma_sfm Boost::program_options)
 add_executable(run_lvba app/run_lvba.cc)
 target_link_libraries(run_lvba kuma_sfm Boost::program_options)
 
+add_executable(run_pano_stitch app/run_pano_stitch.cc)
+target_include_directories(run_pano_stitch PRIVATE third_party/stb)
+target_link_libraries(run_pano_stitch kuma_sfm Boost::program_options)
+
 add_executable(run_colorize app/run_colorize.cc)
 target_link_libraries(run_colorize kuma_sfm Boost::program_options)
