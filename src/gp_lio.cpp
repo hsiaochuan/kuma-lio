@@ -183,6 +183,17 @@ void GP_LIO::Shift() {
     Pr.block<3, NR>(kPhi, 0) += cross;
     Pr.block<NR, 3>(0, kPhi) += cross.transpose();
     Pr.block<3, 3>(kPhi, kPhi) += J_anchor * P.block<3, 3>(kPhi, kPhi) * J_anchor.transpose();
+    if (ba_pending_) {
+        // Gamma through the prediction, A = T B: the retained part with J_anchor on its attitude, node k+1 by F
+        Eigen::Matrix<double, NR, 6> gr = ba_gamma_.bottomRows<NR>();
+        gr.topRows<3>() += J_anchor * ba_gamma_.topRows<3>();
+        Vec18 xn;
+        Mat18 F, GQGt;
+        PredictNode(xk, xn, F, GQGt);
+        ba_gamma_.topRows<NX>() = gr.topRows<NX>();
+        ba_gamma_.middleRows<NX>(NX) = F * gr.topRows<NX>();
+        ba_gamma_.bottomRows<NB>() = gr.bottomRows<NB>();
+    }
 
     SetWindow(xk, bias, Pr);
     t_prev_ns = t_cur_ns;
@@ -322,6 +333,10 @@ void GP_LIO::ProcessMeasurement(MeasureGroup& measures) {
 // Accumulate the registered points of every window; once frame_dt is covered, the accumulated points become one
 // BA frame at the current end node: inserted into the map, then the BA runs and corrects the GP state.
 void GP_LIO::UpdateBAFrame() {
+    if (param->ba_async) {
+        UpdateBAFrameAsync();
+        return;
+    }
     for (const auto& pt : pt_meas) ba_points_.push_back({pt.point_world, pt.world_cov});
     if (t_cur_ns - last_frame_ns_ < frame_period_ns_) return;
     Timer timer;
@@ -373,6 +388,187 @@ void GP_LIO::CorrectFromBA(const BaPose& refined) {
     // Regularised mean adjustment in the current additive GP chart. The clouds have
     // already entered the IEKF, so do not contract P as for an independent observation.
     x += cross * S.ldlt().solve(innovation);
+}
+
+Eigen::Matrix<double, 6, NY> GP_LIO::EndPoseJacobian() const {
+    Eigen::Matrix<double, 6, NY> G = Eigen::Matrix<double, 6, NY>::Zero();
+    G.block<3, 3>(0, NX + kP).setIdentity();
+    const Vec3 right = x.segment<3>(NX + kPhi);
+    G.block<3, 3>(3, kPhi) = Exp(-right) * Jr(x.segment<3>(kPhi));
+    G.block<3, 3>(3, NX + kPhi) = Jr(right);
+    return G;
+}
+
+// lba.async_feedback: as UpdateBAFrame, but the BA of a closed frame runs in ba_job_ and its result is applied at a
+// later window (ApplyBA); a closing frame waits for the previous BA, so at most one is in progress.
+void GP_LIO::UpdateBAFrameAsync() {
+    const bool closing = t_cur_ns - last_frame_ns_ >= frame_period_ns_;
+    const size_t first = ba_points_.size();
+    for (const auto& pt : pt_meas) ba_points_.push_back({pt.point_world, pt.world_cov});
+    if (ba_pending_) {
+        BaWindow w;
+        w.t_end_ns = t_cur_ns;
+        w.x = x;
+        w.anchor = anchor_;
+        w.gamma = ba_gamma_;
+        w.first = first;
+        w.body.reserve(pt_meas.size());
+        w.body_cov.reserve(pt_meas.size());
+        w.coeff.reserve(pt_meas.size());
+        for (const auto& pt : pt_meas) {
+            w.body.push_back(pt.point_body);
+            w.body_cov.push_back(pt.body_cov);
+            w.coeff.push_back(pt.coeff);
+        }
+        ba_windows_.push_back(std::move(w));
+        Timer t_wait;
+        if (closing) ba_job_.wait();
+        TimeProfiler::Instance().Add("ba/7_wait", t_wait.ElapsedMiniSeconds());
+        if (ba_job_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) ApplyBA();
+    }
+    if (!closing) return;
+    Timer timer;
+    const Eigen::Isometry3d end = NodePose(1);
+    BaPose odom;
+    odom.R = end.linear();
+    odom.p = end.translation();
+    // world -> body frame of the end node
+    const Mat3 Rt = odom.R.transpose();
+    for (auto& pt : ba_points_) {
+        pt.p = Rt * (pt.p - odom.p);
+        pt.var = Rt * pt.var * odom.R;
+    }
+    gp_ba_->InsertFrame(t_cur_ns, odom, std::move(ba_points_), param->ba_optimize);
+    ba_points_.clear();
+    last_frame_ns_ = t_cur_ns;
+    // Gamma_k = P_k|k G^T, and the window of the closure (no points: they are in the frame)
+    const Eigen::Matrix<double, 6, NY> G = EndPoseJacobian();
+    ba_odom_ = odom;
+    ba_gamma_ = P * G.transpose();
+    ba_ggam_ = G * ba_gamma_;
+    ba_windows_.clear();
+    BaWindow w;
+    w.t_end_ns = t_cur_ns;
+    w.x = x;
+    w.anchor = anchor_;
+    w.gamma = ba_gamma_;
+    w.first = 0;
+    ba_windows_.push_back(std::move(w));
+    GpBA* ba = gp_ba_.get();
+    ba_job_ = std::async(std::launch::async, [ba]() { ba->Solve(); });
+    ba_pending_ = true;
+    TimeProfiler::Instance().Add("gp/lba_frame", timer.ElapsedMiniSeconds());
+}
+
+void GP_LIO::ApplyBA() {
+    Timer t_fb;
+    ba_job_.get();
+    ba_pending_ = false;
+    TimeProfiler::Instance().Add("ba/8_delay_windows", static_cast<double>(ba_windows_.size()) - 1.0);  // N, a count
+    const BaPose refined = gp_ba_->Newest();
+    gp_ba_->FinishFrame();  // the map at the refined poses, together with the state
+    if (!param->ba_optimize) {
+        ba_windows_.clear();
+        return;
+    }
+    // the discrepancy of the refined and the saved end pose, and xi of eq. (feedback)
+    Eigen::AngleAxisd aa(ba_odom_.R.transpose() * refined.R);
+    const Vec3 angle = aa.angle() * aa.axis();
+    Eigen::Matrix<double, 6, 1> e;
+    e << refined.p - ba_odom_.p, angle;
+    discrepancy_.push_back({static_cast<double>(last_frame_ns_), e.head<3>().norm(), angle.norm()});
+    {
+        const Eigen::Quaterniond qo(ba_odom_.R), qr(refined.R);
+        ba_poses_.push_back({static_cast<double>(last_frame_ns_), ba_odom_.p.x(), ba_odom_.p.y(), ba_odom_.p.z(), qo.x(),
+                             qo.y(), qo.z(), qo.w(), refined.p.x(), refined.p.y(), refined.p.z(), qr.x(), qr.y(), qr.z(),
+                             qr.w()});
+    }
+    Eigen::Matrix<double, 6, 6> D = Eigen::Matrix<double, 6, 6>::Identity();
+    D.bottomRightCorner<3, 3>() = JrInv(-angle);
+    Eigen::Matrix<double, 6, 6> S = D * ba_ggam_ * D.transpose();
+    S.diagonal().head<3>().array() += param->fb_std_pos * param->fb_std_pos;
+    S.diagonal().tail<3>().array() += param->fb_std_ort * param->fb_std_ort;
+    const Eigen::Matrix<double, 6, 1> xi = D.transpose() * S.ldlt().solve(e);
+    // the current state, then every window since the closure: its end-node pose for the output, its points again
+    // point-to-plane residuals of the current window's points on the refitted map, at the current state (no side effect)
+    auto p2pl = [this]() {
+        const int n = static_cast<int>(pt_meas.size());
+        std::vector<double> r(n, std::numeric_limits<double>::quiet_NaN());
+#pragma omp parallel for num_threads(param->num_threads) if (n > kMinParallelPoints)
+        for (int i = 0; i < n; ++i) {
+            Interp it;
+            Interpolate(pt_meas[i].coeff, it, false);
+            const Vec3 pw = it.R * pt_meas[i].point_body + it.p;
+            BaHit plane;
+            if (gp_ba_->Query(pw, &plane)) r[i] = plane.normal.dot(pw) + plane.d;
+        }
+        return r;
+    };
+    const std::vector<double> r_before = p2pl();
+    {
+        const Vec3 v0 = x.segment<3>(gp::NX + gp::kV);
+        x += ba_gamma_ * xi;
+        const Vec3 v1 = x.segment<3>(gp::NX + gp::kV);
+        fb_velocity_.push_back({static_cast<double>(t_cur_ns), v0.x(), v0.y(), v0.z(), v1.x(), v1.y(), v1.z()});
+    }
+    {
+        const std::vector<double> r_after = p2pl();
+        // over the points that hit a plane both before and after
+        double n0 = 0, n1 = 0, n = 0, a0 = 0, a1 = 0, s0 = 0, s1 = 0;
+        for (size_t i = 0; i < r_before.size(); ++i) {
+            const bool h0 = !std::isnan(r_before[i]), h1 = !std::isnan(r_after[i]);
+            n0 += h0;
+            n1 += h1;
+            if (!h0 || !h1) continue;
+            n += 1;
+            a0 += std::abs(r_before[i]);
+            a1 += std::abs(r_after[i]);
+            s0 += r_before[i] * r_before[i];
+            s1 += r_after[i] * r_after[i];
+        }
+        if (n > 0)
+            fb_p2pl_.push_back({static_cast<double>(t_cur_ns), n0, n1, n, a0 / n, a1 / n, std::sqrt(s0 / n),
+                                std::sqrt(s1 / n)});
+    }
+    const Eigen::Quaterniond anchor_now = anchor_;
+    const Vec42 x_now = x;
+    corrections_.clear();
+    for (const BaWindow& w : ba_windows_) {
+        const Vec42 xc = w.x + w.gamma * xi;
+        anchor_ = w.anchor;
+        x = xc;
+        if (w.t_end_ns != t_cur_ns) corrections_.emplace_back(w.t_end_ns, NodePose(1));
+        const int n = static_cast<int>(w.body.size());
+#pragma omp parallel for num_threads(param->num_threads) if (n > kMinParallelPoints)
+        for (int i = 0; i < n; ++i) {
+            Interp it;
+            Interpolate(w.coeff[i], it, false);
+            BaPoint& bp = ba_points_[w.first + i];
+            bp.p = it.R * w.body[i] + it.p;
+            bp.var = it.R * w.body_cov[i] * it.R.transpose();
+        }
+    }
+    anchor_ = anchor_now;
+    x = x_now;
+    for (auto& pt : pt_meas) {
+        Interp it;
+        Interpolate(pt.coeff, it, false);
+        pt.point_world = it.R * pt.point_body + it.p;
+        pt.world_cov = it.R * pt.body_cov * it.R.transpose();
+    }
+    ba_windows_.clear();
+    TimeProfiler::Instance().Add("ba/6_feedback", t_fb.ElapsedMiniSeconds());
+}
+
+void GP_LIO::FlushBA() {
+    if (!ba_pending_) return;
+    ApplyBA();
+}
+
+GP_LIO::PoseCorrections GP_LIO::TakeCorrections() {
+    PoseCorrections out;
+    out.swap(corrections_);
+    return out;
 }
 
 void GP_LIO::InsertMapPoints() {
@@ -536,11 +732,27 @@ void GP_LIO::IterativeUpdate() {
     Eigen::PartialPivLU<Mat42> lu;
     double t_match = 0.0, t_solve = 0.0;  // summed over the iterations of this window: matching, normal equations + solve
     Timer t_part;
+    auto residual_stats = [this](double& rms, double& med) {  // |z| of the points used in the last BuildSystem
+        std::vector<double> a;
+        for (const GpPointData& pt : pt_meas)
+            if (pt.if_valid && pt.if_used) a.push_back(std::abs(pt.z));
+        rms = med = 0.0;
+        if (a.empty()) return;
+        for (double v : a) rms += v * v;
+        rms = std::sqrt(rms / a.size());
+        std::nth_element(a.begin(), a.begin() + a.size() / 2, a.end());
+        med = a[a.size() / 2];
+    };
+    std::array<double, 5> diag{static_cast<double>(t_cur_ns), 0, 0, 0, 0};
     for (iter = 1; iter <= kMaxIter; ++iter) {
         t_part.ElapsedMiniSeconds(true);
         num_eff = Match();
         t_match += t_part.ElapsedMiniSeconds(true);
         num_used = BuildSystem(P_prior, N, b);
+        if (iter == 1) {
+            diag[1] = num_used;
+            residual_stats(diag[2], diag[3]);
+        }
         // the step of eq. (54) without inverting the prior, (P^-1 + N)^-1 = (I + P N)^-1 P:
         //   delta = -(I + P N)^-1 (e + P b),  e = x - x_prior
         lu.compute(I + P_prior * N);
@@ -553,9 +765,16 @@ void GP_LIO::IterativeUpdate() {
         t_solve += t_part.ElapsedMiniSeconds(true);
         if (std::sqrt(n2) < kIterEps) break;
     }
+    {
+        double med;
+        residual_stats(diag[4], med);  // at the last linearisation point
+        prior_residual_.push_back(diag);
+    }
     t_part.ElapsedMiniSeconds(true);
     P = lu.solve(P_prior);  // eq. (55), at the last linearisation point
     P = 0.5 * (P + P.transpose()).eval();
+    // Gamma through the update: the posterior mean moves by (I - K H) = (I + P N)^-1 times a prior-mean change
+    if (ba_pending_) ba_gamma_ = lu.solve(ba_gamma_);
     t_solve += t_part.ElapsedMiniSeconds(true);
     const double t_iekf = timer.ElapsedMiniSeconds();
     TimeProfiler::Instance().Add("gp/iekf", t_iekf);

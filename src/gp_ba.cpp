@@ -307,6 +307,12 @@ void GpBA::InitMap(const std::vector<Vec3>& points, double var) {
 }
 
 void GpBA::AddFrame(int64_t time_ns, const BaPose& pose, std::vector<BaPoint> points, bool optimize) {
+    InsertFrame(time_ns, pose, std::move(points), optimize);
+    Solve();
+    FinishFrame();
+}
+
+void GpBA::InsertFrame(int64_t time_ns, const BaPose& pose, std::vector<BaPoint> points, bool optimize) {
     Frame frame;
     frame.id = frames_.empty() ? 0 : frames_.back().id + 1;
     frame.time_ns = time_ns;
@@ -338,12 +344,23 @@ void GpBA::AddFrame(int64_t time_ns, const BaPose& pose, std::vector<BaPoint> po
     // refit of the touched voxels, then the BA over the planes of every voxel the window sees
     Refit(true);
     prof.Add("ba/2_refit_touched", t_part.ElapsedMiniSeconds(true));
-    if (optimize && frames_.size() >= 2) {
+    solve_ = optimize && frames_.size() >= 2;
+    if (solve_) {
         BuildFactors();
         prof.Add("ba/3_factors", t_part.ElapsedMiniSeconds(true));
-        if (!factors_.empty()) Optimize();
-        prof.Add("ba/4_optimize", t_part.ElapsedMiniSeconds(true));
     }
+}
+
+void GpBA::Solve() {
+    if (!solve_) return;
+    Timer t_part;
+    if (!factors_.empty()) Optimize();
+    TimeProfiler::Instance().Add("ba/4_optimize", t_part.ElapsedMiniSeconds(true));
+}
+
+void GpBA::FinishFrame() {
+    TimeProfiler& prof = TimeProfiler::Instance();
+    Timer t_part;
     if (static_cast<int>(frames_.size()) >= param_.win_size) {
         Marginalize(frames_.front());
         frames_.pop_front();

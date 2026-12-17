@@ -51,6 +51,8 @@ class GpParam {
     bool ba_enable_ = false;
     GpBaParam ba;  // `lba:` block, read when ba_enable
     bool ba_optimize = true;
+    bool ba_async = false;  // lba.async_feedback: the BA runs in a worker thread, its delayed result reaches the state
+                            // through the Gamma recursion (paper Sec. VI-B); false: the BA runs inline (N = 0)
     double fb_std_pos = 0.01;  // regularisation scales for the end-pose feedback [m, rad]
     double fb_std_ort = 0.01;
     bool acc_ratio_;
@@ -171,6 +173,7 @@ class GpParam {
                 ba.clear_points = GpKey<int>(b, "clear_points");
                 ba.num_threads = num_threads;
                 ba_optimize = GpKey<bool>(b, "optimize");
+                ba_async = b["async_feedback"].as<bool>(false);
                 fb_std_pos = GpKey<double>(b, "fb_std_pos");
                 fb_std_ort = GpKey<double>(b, "fb_std_ort");
                 CHECK_GT(fb_std_pos, 0.0);

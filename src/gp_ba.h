@@ -101,6 +101,13 @@ class GpBA {
     // One frame of body-frame points at `pose`: into the map, then BA (optimize = true, two frames or more),
     // marginalization of a full window, and the planes refit.
     void AddFrame(int64_t time_ns, const BaPose& pose, std::vector<BaPoint> points, bool optimize);
+    // AddFrame in three steps, for the asynchronous feedback (lba.async_feedback): InsertFrame (the frame into the
+    // map, the touched voxels refit, the factors built) and FinishFrame (marginalization, refit of every window voxel)
+    // change the map and run between two odometry updates; Solve (the LM over the window poses) only reads the factors
+    // and writes the window poses, so it may run in another thread while the odometry queries the map.
+    void InsertFrame(int64_t time_ns, const BaPose& pose, std::vector<BaPoint> points, bool optimize);
+    void Solve();
+    void FinishFrame();
     const BaPose& Newest() const { return frames_.back().x; }
     // The plane closest to the world point `p` (normal . x + d = 0), with its uncertainty along the normal.
     bool Query(const Vec3& p, BaHit* hit) const;
@@ -180,6 +187,7 @@ class GpBA {
     std::deque<Frame, Eigen::aligned_allocator<Frame>> frames_;
     std::vector<const Factor*> factors_;
     int cleared_ = 0;  // cells emptied by clear_points, in total
+    bool solve_ = false;  // InsertFrame built factors for Solve
 };
 
 }  // namespace kuma_lio

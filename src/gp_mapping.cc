@@ -230,6 +230,7 @@ void GpMapping::Run() {
     while (CollectMeasures(gp_lio_->WindowEndNs())) {
         Timer t_part;
         gp_lio_->ProcessMeasurement(measures_);
+        ApplyCorrections();
         t_part.ElapsedMiniSeconds(true);
         PublishROSMsg();
         PostUpdate();
@@ -268,10 +269,24 @@ bool GpMapping::CollectMeasures(const std::int64_t& meas_end) {
     return true;
 }
 
+// lba.async_feedback: a delayed BA also corrected the end nodes of the windows since its frame closed
+void GpMapping::ApplyCorrections() {
+    const auto corrections = gp_lio_->TakeCorrections();
+    auto it = trajectory_.rbegin();
+    for (auto c = corrections.rbegin(); c != corrections.rend(); ++c) {
+        const double t = global_offset_time + c->first * 1e-9;
+        while (it != trajectory_.rend() && it->time != t) ++it;
+        if (it == trajectory_.rend()) break;
+        it->pose = c->second;
+    }
+}
+
 void GpMapping::PostUpdate() {
     // the newest node of the updated window, the zero-latency pose (RESPLE logs the newest instant of its spline)
     const int64_t node_time_ns = gp_lio_->WindowEndNs();
     trajectory_.emplace_back(global_offset_time + node_time_ns * 1e-9, gp_lio_->NodePose(1));
+    rates_.push_back((Eigen::Matrix<double, 7, 1>() << global_offset_time + node_time_ns * 1e-9, gp_lio_->NodeRates(1))
+                         .finished());
 }
 
 void GpMapping::PublishROSMsg() {
@@ -368,8 +383,50 @@ void GpMapping::PublishFrameEffectWorld() {
 }
 
 void GpMapping::Savetrajectory() {
+    gp_lio_->FlushBA();
+    ApplyCorrections();
     LOG(INFO) << "Save states in imu frame";
     TrajectoryGenerator::save_to_tumtxt(trajectory_, (fs::path(output_dir) / "traj_log.txt").string());
+    {  // knot rates at the update time (zero latency; delayed BA corrections of the poses are not applied here)
+        std::ofstream f((fs::path(output_dir) / "traj_rates.txt").string());
+        f << "# time wx_B wy_B wz_B vx_W vy_W vz_W (rad/s, m/s)\n" << std::fixed;
+        for (const auto& r : rates_)
+            f << std::setprecision(6) << r[0] << std::setprecision(9) << ' ' << r[1] << ' ' << r[2] << ' ' << r[3] << ' '
+              << r[4] << ' ' << r[5] << ' ' << r[6] << '\n';
+    }
+    {  // BA feedback diagnostics (gp_lio.h)
+        std::ofstream f((fs::path(output_dir) / "fb_residual.txt").string());
+        f << "# time points_used rms_prior median_prior rms_last (m)\n" << std::fixed << std::setprecision(6);
+        for (const auto& r : gp_lio_->prior_residual_)
+            f << global_offset_time + r[0] * 1e-9 << ' ' << r[1] << ' ' << r[2] << ' ' << r[3] << ' ' << r[4] << '\n';
+        std::ofstream g((fs::path(output_dir) / "fb_discrepancy.txt").string());
+        g << "# frame_closure_time e_p e_r (m, rad)\n" << std::fixed << std::setprecision(6);
+        for (const auto& r : gp_lio_->discrepancy_)
+            g << global_offset_time + r[0] * 1e-9 << ' ' << r[1] << ' ' << r[2] << '\n';
+        std::ofstream h((fs::path(output_dir) / "fb_ba_poses.txt").string());
+        h << "# frame_closure_time | odometry end pose px py pz qx qy qz qw | BA-refined pose px py pz qx qy qz qw\n"
+          << std::fixed << std::setprecision(9);
+        std::ofstream hv((fs::path(output_dir) / "fb_velocity.txt").string());
+        hv << "# time (current window end) | end-node velocity v_W before the feedback | after\n" << std::fixed;
+        for (const auto& r : gp_lio_->fb_velocity_) {
+            hv << std::setprecision(6) << global_offset_time + r[0] * 1e-9 << std::setprecision(9);
+            for (int i = 1; i < 7; ++i) hv << ' ' << r[i];
+            hv << '\n';
+        }
+        std::ofstream hp((fs::path(output_dir) / "fb_p2pl.txt").string());
+        hp << "# time (current window end) | n_before n_after n_both | mean|r| before after | rms r before after\n"
+           << std::fixed;
+        for (const auto& r : gp_lio_->fb_p2pl_) {
+            hp << std::setprecision(6) << global_offset_time + r[0] * 1e-9 << std::setprecision(9);
+            for (int i = 1; i < 8; ++i) hp << ' ' << r[i];
+            hp << '\n';
+        }
+        for (const auto& r : gp_lio_->ba_poses_) {
+            h << std::setprecision(6) << global_offset_time + r[0] * 1e-9 << std::setprecision(9);
+            for (int i = 1; i < 15; ++i) h << ' ' << r[i];
+            h << '\n';
+        }
+    }
     LOG(INFO) << "timing [ms]:\n" << TimeProfiler::Instance().Report();
     if (!TimeProfiler::Instance().Save((fs::path(output_dir) / "timing.txt").string()))
         LOG(WARNING) << "could not write " << output_dir << "/timing.txt";

@@ -30,6 +30,10 @@
 
 #pragma once
 
+#include <future>
+#include <utility>
+#include <vector>
+
 #include <glog/logging.h>
 #include <pcl/common/transforms.h>
 
@@ -92,8 +96,31 @@ class GP_LIO {
     void Shift();
 
     int64_t WindowEndNs() const { return t_cur_ns; }
+    // lba.async_feedback: waits for a running BA and applies it (end of the run)
+    void FlushBA();
+    // lba.async_feedback: the end-node poses of earlier windows corrected by the last delayed BA, (end time, pose);
+    // the caller replaces them in its output trajectory
+    using PoseCorrections =
+        std::vector<std::pair<int64_t, Eigen::Isometry3d>, Eigen::aligned_allocator<std::pair<int64_t, Eigen::Isometry3d>>>;
+    PoseCorrections TakeCorrections();
+    // diagnostics of the BA feedback, written by GpMapping at the end:
+    //   prior_residual_: per window (end time [ns], points used, RMS and median |point-to-plane residual| [m] at the
+    //                    predicted state, i.e. the first iteration, and RMS after the update)
+    //   discrepancy_:    per applied BA (frame closure time [ns], |e_p| [m], |e_r| [rad]) of eq. (discrepancy)
+    std::vector<std::array<double, 5>> prior_residual_;
+    std::vector<std::array<double, 3>> discrepancy_;
+    //   ba_poses_:       per applied BA (frame closure time [ns], odometry end pose p q(xyzw), BA-refined pose p q)
+    std::vector<std::array<double, 15>> ba_poses_;
+    //   fb_velocity_:    per applied feedback (current window end [ns], end-node velocity v_W before, after)
+    std::vector<std::array<double, 7>> fb_velocity_;
+    //   fb_p2pl_:        per applied feedback: current window end [ns], points of the current window on a plane of the
+    //                    refitted map with the state before / after / both, mean |r| before / after, rms r before /
+    //                    after (over the points on a plane both times)
+    std::vector<std::array<double, 8>> fb_p2pl_;
     // the pose of node 1 (m = 1) or node 0 (m = 0) of the current window
     Eigen::Isometry3d NodePose(int m) const;
+    // the body angular velocity (head) and the world velocity (tail) of node m of the current window
+    Eigen::Matrix<double, 6, 1> NodeRates(int m) const { return (Eigen::Matrix<double, 6, 1>() << x.segment<3>(m * gp::NX + gp::kW), x.segment<3>(m * gp::NX + gp::kV)).finished(); }
 
     gp::Coeff MakeCoeff(int64_t t_ns) const;
     // the in-window state at the current estimate (x and the anchor)
@@ -137,5 +164,33 @@ class GP_LIO {
     void InsertMapPoints();
     void UpdateBAFrame();
     void CorrectFromBA(const BaPose& refined);
+
+    // lba.async_feedback (paper Sec. VI-B). The BA of the frame closed at window k runs in ba_job_ while the odometry
+    // goes on; Gamma (42 x 6) follows the windows k..k+N: Gamma_k = P_k|k G^T at the closure, then A (Shift) and
+    // (I - K H) = (I + P N)^-1 (IterativeUpdate) per window. When it returns at window k+N, xi from the discrepancy of
+    // the refined and the saved end pose corrects x by Gamma xi, every earlier window by its own Gamma, and the points
+    // of the accumulating frame are re-evaluated with the corrected windows.
+    struct BaWindow {  // one window since the closure: its estimate before the correction and its points
+        EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+        int64_t t_end_ns = 0;
+        gp::Vec42 x;
+        Eigen::Quaterniond anchor;
+        Eigen::Matrix<double, gp::NY, 6> gamma;
+        size_t first = 0;  // its points in ba_points_
+        std::vector<Vec3> body;
+        std::vector<Mat3> body_cov;
+        std::vector<gp::Coeff> coeff;
+    };
+    void UpdateBAFrameAsync();
+    void ApplyBA();
+    // G: the end-node pose (p, attitude) with respect to the window state, without the D of the discrepancy
+    Eigen::Matrix<double, 6, gp::NY> EndPoseJacobian() const;
+    bool ba_pending_ = false;
+    BaPose ba_odom_;                                 // the end-node pose at the closure
+    Eigen::Matrix<double, gp::NY, 6> ba_gamma_;      // Gamma of the current window
+    Eigen::Matrix<double, 6, 6> ba_ggam_;            // G Gamma_k at the closure
+    std::vector<BaWindow, Eigen::aligned_allocator<BaWindow>> ba_windows_;
+    PoseCorrections corrections_;
+    std::future<void> ba_job_;  // after gp_ba_: destroyed (joined) first
 };
 }  // namespace kuma_lio

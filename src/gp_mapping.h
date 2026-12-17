@@ -68,6 +68,7 @@ class GpMapping {
     void AddScanToBuffer(const PointCloud::Ptr& scan);
     bool CollectMeasures(const std::int64_t& meas_end);
     void PostUpdate();
+    void ApplyCorrections();
     void PublishROSMsg();
     void PublishOdometry(const Eigen::Isometry3d& pub_pose, std::int64_t time_ns);
     void PublishFrameWorld();
@@ -87,6 +88,7 @@ class GpMapping {
 
     MeasureGroup measures_;
     Trajectory trajectory_;  // node k right after the update of window k (zero latency)
+    std::vector<Eigen::Matrix<double, 7, 1>> rates_;  // the same node: time, body angular velocity, world velocity
     rosbag::Bag bag_;
 
     Eigen::Quaterniond q0_ = Eigen::Quaterniond::Identity();  // the initial attitude, from gravity
