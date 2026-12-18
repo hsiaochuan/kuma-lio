@@ -28,20 +28,17 @@
 #include <boost/program_options.hpp>
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <iterator>
 #include <map>
 #include <set>
 #include <sstream>
 
 #include "ba/ba_data.h"
 #include "ba/balm3.h"
-#include "cameras/camera_calib.h"
 #include "pgo/plane_cloud.h"
 #include "pose_io.h"
 
@@ -87,52 +84,6 @@ bool LoadPly(const fs::path& file, std::vector<Vec3>* points) {
     return true;
 }
 
-// ba_data.extrin (T_body_cam: the poses are IMU poses) and ba_data.cameras from a camera calibration yaml, see
-// LoadCameraCalib in cameras/camera_calib.h for its two extrinsic forms.
-void LoadCalib(const std::string& file, ba::BaData* ba_data) {
-    const CameraCalib calib = LoadCameraCalib(file);
-    ba_data->extrin = calib.T_imu_cam;
-    for (const auto& camera_it : calib.cameras) ba_data->cameras[camera_it.first] = camera_it.second;
-    if (calib.from_lidar) LOG(INFO) << "extrin from T_cam_lidar and T_imu_lidar";
-}
-
-// Horizontal and vertical field of view [deg] of a camera: the angles between the rays through the middles of
-// opposite image borders, so it holds for any camera model.  The SavePairList defaults if a ray is missing.
-std::pair<double, double> CameraFov(const CamModel& cam) {
-    const double w = cam.w(), h = cam.h();
-    Vec3 left, right, top, bottom;
-    if (!cam.CamRayFromImg(Vec2(0, h / 2), &left) || !cam.CamRayFromImg(Vec2(w, h / 2), &right) ||
-        !cam.CamRayFromImg(Vec2(w / 2, 0), &top) || !cam.CamRayFromImg(Vec2(w / 2, h), &bottom))
-        return {73.8, 58.8};
-    const double kDeg = 180.0 / M_PI;
-    return {std::acos(std::clamp(left.dot(right), -1.0, 1.0)) * kDeg,
-            std::acos(std::clamp(top.dot(bottom), -1.0, 1.0)) * kDeg};
-}
-
-double MedianRange(const ba::BaData& ba_data) {
-    std::vector<double> ranges;
-    const size_t step = std::max<size_t>(1, ba_data.scans.size() / 200);
-    size_t k = 0;
-    for (const auto& scan_it : ba_data.scans) {
-        if (k++ % step != 0) continue;
-        const std::vector<double>& r = scan_it.second->ranges;
-        ranges.insert(ranges.end(), r.begin(), r.end());
-    }
-    if (ranges.empty()) return 0.0;
-    const auto mid = ranges.begin() + ranges.size() / 2;
-    std::nth_element(ranges.begin(), mid, ranges.end());
-    return *mid;
-}
-
-// A file whose extension (any case) is one of the common image formats.
-bool IsImageFile(const fs::path& file) {
-    std::string ext = file.extension().string();
-    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return std::tolower(c); });
-    static const std::set<std::string> kImageExts = {".png",  ".jpg",  ".jpeg", ".bmp", ".tif",
-                                                     ".tiff", ".webp", ".pgm",  ".ppm"};
-    return kImageExts.count(ext) > 0;
-}
-
 // The points of a scan that go into the BA: the far enough ones, thinned.
 std::vector<Vec3> PreprocessScan(const std::vector<Vec3>& points, const BaParam& prm) {
     std::vector<Vec3> kept;
@@ -171,8 +122,8 @@ std::map<ba::IndexT, double> PlaneConstraint(const std::vector<ba::PlaneFeature>
 }
 
 // Remove the frames that the planes do not hold, PlaneConstraint below min_constraint: the scan, its plane
-// observations, its pose and the images at that pose all leave sfm_data.  Left in, the BA moves them along their
-// free directions, tens of meters for a drone taking off.
+// observations and its pose all leave sfm_data.  Left in, the BA moves them along their free directions, tens of
+// meters for a drone taking off.
 // <out>/scan_constraint.txt gets "<name> <PlaneConstraint>" for every scan, to choose the threshold.
 void RemoveWeakScans(ba::BaData& sfm_data, std::vector<ba::PlaneFeature>* planes, double min_constraint,
                      const fs::path& out) {
@@ -199,17 +150,8 @@ void RemoveWeakScans(ba::BaData& sfm_data, std::vector<ba::PlaneFeature>* planes
                                         [&](const ba::FrameCluster& o) { return weak.count(o.xid) > 0; }),
                          plane.clus.end());
     for (const ba::IndexT id : weak) sfm_data.poses.erase(id);
-    size_t removed_images = 0;
-    for (auto it = sfm_data.rgb_images.begin(); it != sfm_data.rgb_images.end();) {
-        if (weak.count(it->second->id_pose)) {
-            it = sfm_data.rgb_images.erase(it);
-            ++removed_images;
-        } else {
-            ++it;
-        }
-    }
-    LOG(INFO) << "removed " << weak.size() << " frames (" << removed_images << " images) with a plane constraint below "
-              << min_constraint << ":" << names.str() << (weak.size() > 20 ? " ..." : "");
+    LOG(INFO) << "removed " << weak.size() << " frames with a plane constraint below " << min_constraint << ":"
+              << names.str() << (weak.size() > 20 ? " ..." : "");
 }
 
 // Optimize the poses associated to a laser frame (Scan::id_pose) with the point-to-plane bundle adjustment of
@@ -245,15 +187,13 @@ int main(int argc, char** argv) {
     google::InitGoogleLogging(argv[0]);
     FLAGS_logtostderr = true;
     pcl::console::setVerbosityLevel(pcl::console::L_ERROR);
-    std::string scans_dir, images_dir, pose_fname, config_fname, calib_fname, out_dir;
+    std::string scans_dir, pose_fname, config_fname, out_dir;
     po::options_description desc("run_ba --scans_dir <dir> --pose_fname <file> [options]");
     // clang-format off
     desc.add_options()
         ("help,h", "show this help")
         ("scans_dir", po::value<std::string>(&scans_dir),"folder with the <name>.ply scans")
-        ("images_dir", po::value<std::string>(&images_dir), "folder with the <name>.<png|jpg|...> images (optional)")
         ("pose_fname", po::value<std::string>(&pose_fname), "pose file, one \"<name> x y z qx qy qz qw\" per line")
-        ("calib_fname", po::value<std::string>(&calib_fname), "camera yaml like config/i2nav_robot_camera.yaml: extrin_R, extrin_t (T_body_cam) or extrin_Rcl, extrin_tcl, extrin_Ril, extrin_til, and camera (cameras.txt lines); identity and no camera if empty")
         ("config,c", po::value<std::string>(&config_fname),"yaml with the BA parameters (see config/ba.yaml); defaults if absent")
         ("out,o", po::value<std::string>(&out_dir), "output folder; default <scans_dir>/ba");
     // clang-format on
@@ -271,7 +211,6 @@ int main(int argc, char** argv) {
     }
     const fs::path dir = scans_dir;
     if (!fs::is_directory(dir)) LOG(FATAL) << "not a folder: " << dir;
-    if (!images_dir.empty() && !fs::is_directory(images_dir)) LOG(FATAL) << "not a folder: " << images_dir;
     const fs::path out = out_dir.empty() ? dir / "ba" : fs::path(out_dir);
     fs::create_directories(out);
 
@@ -290,10 +229,6 @@ int main(int argc, char** argv) {
         if (!name_id_map.emplace(named_poses[i].name, static_cast<ba::IndexT>(i)).second)
             LOG(FATAL) << "duplicated pose name in the pose file: " << named_poses[i].name;
     ba::BaData ba_data;
-    if (!calib_fname.empty()) LoadCalib(calib_fname, &ba_data);
-    for (const auto& camera_it : ba_data.cameras)
-        LOG(INFO) << "camera " << camera_it.first << ": " << camera_it.second->model_name() << " "
-                  << camera_it.second->w() << "x" << camera_it.second->h();
     // The id of the pose with this name (kUndefinedIndex if none), registered in sfm_data.poses.
     auto FindPoseId = [&](const std::string& name) -> ba::IndexT {
         const auto it = name_id_map.find(name);
@@ -333,10 +268,8 @@ int main(int argc, char** argv) {
 #pragma omp parallel for schedule(dynamic, 1)
         for (long i = 0; i < (long)nb; ++i) {
             std::vector<Vec3> raw;
-            ba::Scan& scan = *loaded[b0 + i];
-            readable[i] = LoadPly(scan.path, &raw);
+            readable[i] = LoadPly(loaded[b0 + i]->path, &raw);
             if (!readable[i]) continue;
-            for (size_t k = 0; k < raw.size(); k += 10) scan.ranges.push_back(raw[k].norm());
             pts[i] = PreprocessScan(raw, prm);
         }
         for (size_t i = 0; i < nb; ++i) {
@@ -357,59 +290,11 @@ int main(int argc, char** argv) {
     LOG(INFO) << "inserted " << total_pts << " points from " << ba_data.scans.size() << " laser frames into "
               << plane_map.NumVoxels() << " voxels";
 
-    // Associate the images to the poses; an image without pose is dropped.  Only the file is recorded.
-    if (!images_dir.empty()) {
-        std::vector<fs::path> image_files;
-        for (const auto& entry : fs::directory_iterator(images_dir))
-            if (entry.is_regular_file() && IsImageFile(entry.path())) image_files.push_back(entry.path());
-        std::sort(image_files.begin(), image_files.end());
-        std::set<ba::IndexT> pose_with_image;
-        ba::IndexT image_id = 0;
-        for (const fs::path& image_fname : image_files) {
-            const ba::IndexT id_pose = FindPoseId(image_fname.stem().string());
-            if (id_pose == ba::kUndefinedIndex) {
-                LOG(WARNING) << "no pose for image, it is removed: " << image_fname;
-                continue;
-            }
-            // the same name in two formats (<name>.png and <name>.jpg): the first one in file name order is kept
-            if (!pose_with_image.insert(id_pose).second) {
-                LOG(WARNING) << "another image already has this name, it is removed: " << image_fname;
-                continue;
-            }
-            auto image = std::make_shared<ba::RgbImage>();
-            image->path = image_fname.string();
-            image->id_pose = id_pose;
-            ba_data.rgb_images[image_id++] = std::move(image);
-        }
-        LOG(INFO) << "images associated to a pose: " << ba_data.rgb_images.size() << "/" << image_files.size();
-    }
-
     // Optimize the poses associated to a laser frame
     if (!BAOptimize(ba_data, std::move(plane_map), prm, out)) LOG(WARNING) << "poses unchanged";
 
     const fs::path traj = out / "traj_ba.txt";
     if (!ba_data.SaveTumPoses(traj.string())) LOG(FATAL) << "cannot write " << traj;
     LOG(INFO) << "wrote " << traj << ": " << ba_data.scans.size() << " poses";
-
-    // The images at the refined poses, for colmap point_triangulator: <images_dir>/../sparse
-    if (!ba_data.rgb_images.empty()) {
-        fs::path images = fs::absolute(images_dir).lexically_normal();
-        if (!images.has_filename()) images = images.parent_path();  // "images/" ends with a separator
-        const fs::path sparse = images.parent_path() / "sparse";
-        if (!ba_data.SaveCOLMAP(sparse.string())) LOG(FATAL) << "cannot write " << sparse;
-        double hfov = 73.8, vfov = 58.8;
-        if (ba_data.cameras.count(1)) std::tie(hfov, vfov) = CameraFov(*ba_data.cameras.at(1));
-        const double scene_depth = MedianRange(ba_data);
-        const double radius = scene_depth > 0.0 ? 1.5 * scene_depth : 10.0;
-        const fs::path pair_list = images.parent_path() / "pair_list.txt";
-        if (!ba_data.SavePairList(pair_list.string(), hfov, vfov, radius)) LOG(FATAL) << "cannot write " << pair_list;
-        std::ifstream pairs_in(pair_list);
-        const long num_pairs =
-            std::count(std::istreambuf_iterator<char>(pairs_in), std::istreambuf_iterator<char>(), '\n');
-        LOG(INFO) << "wrote " << pair_list << ": " << num_pairs << " pairs (fov " << hfov << " x " << vfov
-                  << " deg, median scene depth " << scene_depth << " m, radius " << radius << " m)";
-        LOG(INFO) << "wrote " << sparse << ": cameras.txt (" << ba_data.cameras.size() << " cameras), images.txt ("
-                  << ba_data.rgb_images.size() << " images) and an empty points3D.txt";
-    }
     return 0;
 }

@@ -149,18 +149,15 @@ class LaserMappingParam {
     prcopt_t prcopt;
     solopt_t solopt;
 
-    // The camera (--camera_fname): extrin_ic_ (T_imu_cam) and cam_model_ (the smallest CAMERA_ID) from a camera
-    // calibration yaml, see LoadCameraCalib in cameras/camera_calib.h for its two extrinsic forms.
+    // The camera (--camera_fname): extrin_ic_ (T_imu_cam) and cam_model_ from its calibration yaml, see LoadCamera in
+    // cameras/camera_calib.h.
     void LoadCameraFromYaml(const std::string& fname) {
-        const CameraCalib calib = LoadCameraCalib(fname);
-        extrin_ic_ = Pose3(calib.T_imu_cam);
-        if (calib.cameras.size() > 1) LOG(WARNING) << fname << " has " << calib.cameras.size() << " cameras, camera "
-                                                   << calib.cameras.begin()->first << " is used";
-        cam_model_ = calib.cameras.begin()->second;
-        LOG(INFO) << "camera " << calib.cameras.begin()->first << ": " << cam_model_->model_name() << " "
-                  << cam_model_->w() << "x" << cam_model_->h() << ", extrin_t_ic [" << extrin_ic_.t_.x() << ", "
-                  << extrin_ic_.t_.y() << ", " << extrin_ic_.t_.z() << "]"
-                  << (calib.from_lidar ? " (from T_cam_lidar and T_imu_lidar)" : "");
+        Eigen::Isometry3d T_imu_cam;
+        cam_model_ = LoadCamera(fname, &T_imu_cam);
+        extrin_ic_ = Pose3(T_imu_cam);
+        LOG(INFO) << "camera " << cam_model_->model_name() << " " << cam_model_->w() << "x" << cam_model_->h()
+                  << ", extrin_t_ic [" << extrin_ic_.t_.x() << ", " << extrin_ic_.t_.y() << ", " << extrin_ic_.t_.z()
+                  << "]";
     }
 
     void LoadFromYaml(const std::string& config_fname) {
