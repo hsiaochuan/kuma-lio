@@ -1,5 +1,5 @@
 # GrandTour (ANYmal + Boxi): Hesai XT32 + STIM320, fastlio front end.  Bags from result/GroundTour/to_bag.py.
-# T_imu_lidar as config/gp/groundtour_hesai.yaml (mission metadata tf.yaml read as T_child_box).
+# T_imu_lidar from the mission metadata tf.yaml (read as T_child_box).
 common:
   lid_topic: "/hesai/points"
   imu_topic: "/stim320/imu"

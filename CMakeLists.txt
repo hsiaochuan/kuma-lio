@@ -135,33 +135,6 @@ foreach(resple_app run_resple run_resple_online)
             )
 endforeach()
 
-add_executable(run_gp
-        app/run_gp.cc
-        src/gp_model.cc
-        src/gp_mapping.cc
-        src/gp_lio.cpp
-        src/gp_ba.cpp
-        src/octo_map.cpp
-        src/pointcloud_preprocess.cc
-        src/pose3.cpp
-        src/stamp_pose.cpp
-        src/timer.cpp
-        src/time_profiler.cpp
-        )
-target_link_libraries(run_gp
-        rtklib
-        ${catkin_LIBRARIES}
-        ${PCL_LIBRARIES}
-        ${OpenMP_CXX_LIBRARIES}
-        glog
-        yaml-cpp
-        gflags
-        )
-
-# simulation after arXiv:2307.00637 Sec. V-C: the GP two-node filter vs CTE-MLO's single-state filter (Eigen only)
-add_executable(gp_case_study app/gp_case_study.cc)
-target_link_libraries(gp_case_study gflags)
-
 # pose graph optimization: its own library and executable, nothing here depends on the odometry;
 # the odometry library links it for the coupled loop closure (src/loop_closure.cpp)
 add_library(faster_pgo STATIC
